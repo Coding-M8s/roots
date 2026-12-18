@@ -1,149 +1,266 @@
-# roots
+# Roots
 
-<!-- Approved README artwork goes here: assets/branding/roots-readme.png (currently missing — see assets/branding/README.md) -->
+<!-- Approved README artwork goes here: assets/branding/roots-readme.png (currently missing, see assets/branding/README.md) -->
 
-Roots is a terminal-first, multi-agent coding interface in the Timber ecosystem. It drives the
-coding agents you already have, such as Claude Code, OpenAI Codex, Cursor Agent, Grok Build and
-OpenCode, from one inline terminal UI in the style of Claude Code. Each agent connects through its
-documented integration. Roots keeps one persistent conversation per task. You can switch agents in
-the middle of a conversation: Roots hands the transcript and project context to the next agent, and
-resumes it all after a restart.
+**One terminal. All your coding agents. One conversation.**
 
-Roots does not replace these agents. File edits, shell commands, permissions and MCP stay with
-whichever agent you select.
+Start a task with one agent. Switch to a different agent in the middle. Roots gives the new agent the story so far.
 
-## Account safety first
+Roots does not include an agent. It uses the agents that are already on your computer.
 
-Roots only uses authentication methods that providers document for third-party clients.
-If a method is unclear, it is off until you opt in. If a provider's terms restrict a method, it is
-disabled. Roots never reads agent credential files and never switches billing mode on its own.
-Full evidence is in [docs/provider-compliance.md](docs/provider-compliance.md).
+## TL;DR
 
-| Agent | Integration | Subscription | API key / BYOK |
-|---|---|---|---|
-| Claude Code | Claude Agent SDK, official `claude` binary (`--bare` mode with an API key) | Claude Code login: off by default, opt-in (status unclear). See the warning below. | `ANTHROPIC_API_KEY` (default, recommended) |
-| Codex | Codex App Server (`codex app-server`) | ChatGPT plan: Sign in with ChatGPT (`chatgpt_siwc`, OpenAI's documented flow; needs an OpenAI client ID, live-unverified). Reusing the Codex CLI login (`chatgpt_login`): off by default, opt-in (status unclear) | `OPENAI_API_KEY`, or custom `model_providers` (OpenRouter, compatible, local) in an isolated `CODEX_HOME` |
-| Cursor | ACP (`cursor-agent acp`) | Cursor login: **enabled** (documented for third-party clients) | `CURSOR_API_KEY` (billed by Cursor) |
-| Grok Build | ACP (`grok agent stdio`) | `grok login`: off by default, opt-in (status unclear) | `XAI_API_KEY`, in an isolated `GROK_HOME` |
-| OpenCode | ACP (`opencode acp`) | n/a | OpenCode's own provider config (billing shown as `unknown`) |
-| Generic ACP | ACP | agent-specific, off until opt-in | agent-specific |
-
-Roots cannot guarantee that a provider will never restrict an account. It reduces the risk with
-documented integrations and conservative defaults.
-
-> **Warning: Claude Code login mode (`claude_code_login`) may put your account at risk.**
-> It is off by default, it is not recommended, and you must opt in per agent.
->
-> In this mode Roots starts the official, unmodified `claude` binary and lets that binary use your own
-> Claude login. Many multi-agent harness tools work the same way. But Anthropic's published terms
-> restrict third-party use of plan credentials: its docs say third-party developers may not offer
-> Claude.ai login or route requests through Free, Pro, Max or Ultra plan credentials on behalf of their
-> users. Whether driving the official binary counts as that is not settled. No tool, Roots included,
-> can guarantee that a provider will not restrict an account.
->
-> The Anthropic API key is the safe route and stays the default. Use login mode only if you accept the risk.
->
-> What Roots does and does not do in login mode: it never reads, copies, stores or forwards Claude
-> credential files or tokens. It removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and cloud routing
-> variables from the child environment so billing cannot silently move to an API key or cloud account.
-> It stops the session if Claude reports that an API key is in use. It loads only your own user-level
-> Claude settings, and the project's `.mcp.json` stays off unless you set `trustProjectMcp`.
->
-> To opt in:
->
-> ```
-> roots auth use claude claude_code_login --confirm-billing-change
-> roots auth optin claude claude_code_login
-> roots agents set claude claudeConfigDir ~/.claude-personal   # optional: which Claude config dir to use
-> ```
->
-> Run `claude auth login` yourself first (with the same `CLAUDE_CONFIG_DIR`). To go back, run
-> `roots auth use claude anthropic_api_key --confirm-billing-change`.
-
-## Compatibility and verification status (2026-11-24, Linux)
-
-| Agent | Implemented | Automated tests | Live-verified |
-|---|---|---|---|
-| Cursor | yes | yes | **yes**: prompts, file edits, multi-turn, handoff in and out |
-| OpenCode | yes | yes | **yes**: prompts, handoff from Cursor (free `opencode/big-pickle` model) |
-| Claude Code | yes | yes, with a mocked SDK | **no**: no `ANTHROPIC_API_KEY` was available |
-| Codex | yes | yes, with a fake app-server | **partial**: app-server start, model list, thread start/resume checked. No turn run (no `OPENAI_API_KEY`) |
-| Grok Build | yes | shared ACP tests | **no**: no `XAI_API_KEY`. Subscription mode not opted in |
-| Generic ACP | yes | shared ACP tests | no |
-
-## Install
-
-Requirements: [Bun](https://bun.sh) ≥ 1.3, plus any of the agent CLIs above installed and signed in or configured.
+You need [Bun](https://bun.sh) 1.3 or later, and one agent from [Step 2](#step-2-connect-one-agent).
 
 ```sh
-git clone <this repo> roots && cd roots
+git clone git@github.com:Coding-M8s/roots.git
+cd roots
 bun install
-bun link            # puts `roots` on your PATH (or run ./bin/roots)
-# optional single binary:
-bun run build       # -> dist/roots
+bun link
+roots agents
 ```
 
-## Use
+Find an agent that shows `ready`. Then go to your project and start Roots:
 
 ```sh
-cd your-project
-roots                       # interactive, new session
-roots -c                    # resume the latest session for this directory
-roots --resume <session-id>
-roots agents                # installed agents, auth readiness, billing mode
-roots models cursor
-roots sessions [--search text]
-roots run "Implement X" --agent cursor [--model m] [--session id] [--allow-permissions]
+cd ~/your-project
+roots
 ```
 
-Set up keys. They are stored in the OS credential store, never in Roots' database:
+Type what you want. Press Enter. That is all.
+
+No agent shows `ready`? Do Step 2.
+
+## Step 1: Install Roots
+
+1. Install Bun. Skip this step if `bun --version` shows 1.3 or later.
+
+   ```sh
+   curl -fsSL https://bun.sh/install | bash
+   ```
+
+2. Close the terminal. Open a new terminal.
+3. Run these commands:
+
+   ```sh
+   git clone git@github.com:Coding-M8s/roots.git
+   cd roots
+   bun install
+   bun link
+   ```
+
+4. Make sure that it works:
+
+   ```sh
+   roots --version
+   ```
+
+You must see a version number, such as `0.1.0`. If you see `command not found`, go to [Fix a problem](#fix-a-problem).
+
+## Step 2: Connect one agent
+
+You need only one agent. You can add more agents later.
+
+Each agent has its own command-line program. Install that program first. Then use **one** row:
+
+| Agent | Program | Connection | Who bills you |
+|---|---|---|---|
+| Claude Code | `claude` | Run `roots auth set-key ANTHROPIC_API_KEY` | Anthropic, for each use |
+| Codex | `codex` | Run `roots auth set-key OPENAI_API_KEY` | OpenAI, for each use |
+| Grok Build (Cursor) | `cursor-agent` | Run `roots auth set-key CURSOR_API_KEY` | Cursor |
+| Grok Build (xAI CLI) | `grok` | Run `roots auth set-key XAI_API_KEY` | xAI, for each use |
+| Antigravity | `agy` 1.5.1 or later | Run `roots auth set-key GEMINI_API_KEY` | Google, for each use |
+| OpenCode | `opencode` | Set up your provider in OpenCode | Your OpenCode provider |
+
+Cursor is now named Grok Build. Roots shows the two Grok Build programs as two agents, `cursor` and `grok`.
+
+`set-key` asks for your key. Paste the key and press Enter. Roots keeps the key in the password store of your computer.
+
+Now examine the result:
 
 ```sh
-roots auth set-key ANTHROPIC_API_KEY
-roots auth set-key OPENAI_API_KEY
-roots auth status
-roots auth use codex openai_api_key                         # change method (billing changes need --confirm-billing-change)
-roots auth login codex                                      # Sign in with ChatGPT (needs ROOTS_OPENAI_SIWC_CLIENT_ID or pref siwc.clientId)
-roots auth logout codex                                     # revoke and delete the SIWC tokens
-roots auth optin codex chatgpt_login                        # unclear-status methods: explicit opt-in after reading the evidence
+roots agents
 ```
 
-Interactive slash commands: `/help /agent /agents /model /models /new /resume /sessions /status
-/auth /config /permissions /mcp /rename /clear /exit`. Keys:
+Look at the `AUTH` column. `ready` means that you can use the agent. If you see `not ready`, read the `NOTE` column. It tells you what to do.
 
-- Enter sends. Ctrl+J or a trailing `\` inserts a newline.
-- Esc interrupts a running turn.
-- Ctrl+C clears the input. Press Ctrl+C twice to exit.
+### Use your plan, not an API key
 
-### How agent switching works
+> **Warning: this can put your account at risk.**
+> These logins are off by default. The providers do not clearly permit them in other apps.
+> A provider can restrict your account, and Roots cannot prevent that.
+> An API key is the safe choice. Read [the evidence](docs/provider-compliance.md) before you continue.
 
-- `/agent codex` keeps the same Roots session.
-- On your next message, Roots resumes Codex's own native session if it has one. Otherwise it creates one.
-- Roots then sends a plain-text handoff in front of your prompt. The handoff contains the task, the recent transcript, the files touched, and the git status/diff stat.
-- When an agent already saw part of the conversation, it gets only what happened since then. Context is never injected twice.
-- Hidden reasoning and private agent state are not transferred. The files on disk are the shared source of truth.
-- No extra model call is made to summarise.
+If you accept the risk, do these steps for one agent:
 
-## Development
+1. Log in with the agent's own program.
+2. Select the login.
+3. Permit the login. Roots shows the evidence and asks you to type `yes`.
+
+**Claude Code**
 
 ```sh
-bun test            # unit + integration tests (mock adapters; no credentials needed)
-bunx tsc --noEmit
-bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # live adapter smoke test
+claude auth login
+roots auth use claude claude_code_login --confirm-billing-change
+roots auth optin claude claude_code_login
 ```
 
-Layout:
+**Codex**
 
-- `src/core`: contracts, controller, compliance, handoff, permissions
-- `src/harnesses`: claude, codex, acp, cursor, grok, opencode
-- `src/storage`: SQLite + Drizzle, embedded migrations
-- `src/config`: instances, preferences, keychain secrets
-- `src/cli`: Ink UI and commands
+```sh
+codex login
+roots auth use codex chatgpt_login --confirm-billing-change
+roots auth optin codex chatgpt_login
+```
 
-The architecture uses a driver / instance / adapter-registry pattern and is local-first.
+**Grok Build (Cursor)**
 
-## Branding
+```sh
+cursor-agent login
+roots auth use cursor cursor_login --confirm-billing-change
+roots auth optin cursor cursor_login
+```
 
-The approved Roots artwork files are not yet in the repository. See
-[assets/branding/README.md](assets/branding/README.md). Until they are added, the startup screen
-shows a Unicode fallback. It is **not** the approved artwork.
+**Grok Build (xAI CLI)**
+
+```sh
+grok login
+roots auth use grok grok_login --confirm-billing-change
+roots auth optin grok grok_login
+```
+
+**Antigravity**
+
+```sh
+agy acp --login
+roots auth use antigravity antigravity_login --confirm-billing-change
+roots auth optin antigravity antigravity_login
+```
+
+To go back to an API key, use the key method of that agent:
+
+```sh
+roots auth use claude anthropic_api_key --confirm-billing-change
+roots auth use codex openai_api_key --confirm-billing-change
+roots auth use cursor cursor_api_key --confirm-billing-change
+roots auth use grok xai_api_key --confirm-billing-change
+roots auth use antigravity gemini_api_key --confirm-billing-change
+```
+
+For Cursor, also run `cursor-agent logout`. Roots refuses the key while a Cursor login exists.
+
+Do you keep Claude in a different folder? Tell Roots:
+
+```sh
+roots agents set claude claudeConfigDir ~/.claude-personal
+```
+
+## Step 3: Use Roots
+
+Always start Roots in the folder of your project.
+
+| You want to | Do this |
+|---|---|
+| Start a new conversation | `roots` |
+| Continue the last conversation | `roots -c` |
+| Switch to a different agent | Type `/agent`, then select one |
+| Switch to a different model | Type `/model`, then select one |
+| Find an old conversation | Type `/resume`, then select one |
+| See the agent, model and billing | Type `/status` |
+| See all commands | Type `/help` |
+| Stop the agent | Press Esc |
+| Add a new line | Press Ctrl+J |
+| Quit | Press Ctrl+C two times, or type `/exit` |
+
+An agent can ask for permission before it changes a file or runs a command. Read the request. Then select an answer.
+
+### Switch agents: an example
+
+1. Type `Add a login page` and press Enter. Let the agent finish.
+2. Type `/agent codex` and press Enter.
+3. Type `Review the login page` and press Enter.
+
+Codex now gets the task, the recent messages, the list of changed files and the Git status. It does not get the hidden reasoning of the first agent.
+
+### Run one prompt without the interface
+
+```sh
+roots run "Explain this project" --agent cursor
+```
+
+In this mode, Roots refuses all permission requests. To get a question for each request, add `--allow-permissions`.
+
+## Fix a problem
+
+| Problem | Do this |
+|---|---|
+| `roots: command not found` | Run `export PATH="$HOME/.bun/bin:$PATH"`. Add that line to `~/.zshrc` or `~/.bashrc`. |
+| You do not want to use `bun link` | Run `./bin/roots` from the `roots` folder. |
+| `INSTALLED` shows `no` | Install the program of that agent. Open a new terminal. |
+| `AUTH` shows `not ready` | Read the `NOTE` column. Then do Step 2 again. |
+| `this method is off until you opt in` | Run the `roots auth optin` command that Roots shows. |
+| Roots cannot save your key | Your computer has no password store. Set the key as an environment variable, such as `export OPENAI_API_KEY=...`. |
+| `cursor` worked before, but now it is `not ready` | The Cursor login is now off by default. Do the Grok Build (Cursor) steps in [Use your plan](#use-your-plan-not-an-api-key). |
+| `This Claude session no longer exists` | Send your message again. Roots starts a new session with your conversation. |
+| You want to see all login methods | Run `roots auth`. |
+
+## Update or remove Roots
+
+Run these commands in the `roots` folder.
+
+```sh
+git pull && bun install     # update
+bun unlink                  # remove the roots command
+```
+
+Roots keeps your conversations in one folder. Delete this folder only if you want to delete **all** conversations:
+
+- Linux: `~/.local/share/roots`
+- macOS: `~/Library/Application Support/roots`
+- Windows: `%APPDATA%\roots`
+
+To delete a saved key, run `roots auth delete-key OPENAI_API_KEY`. Use the name of your key.
+
+## What is tested
+
+"Tested live" means that we used the real agent. The other agents have automated tests only.
+
+| Agent | Tested live (Linux) |
+|---|---|
+| Grok Build (Cursor) | Yes: prompts, file changes and agent switches, before the latest changes |
+| OpenCode | Yes: prompts, and a switch from Cursor, before the latest changes |
+| Codex | Partly: it starts and lists models. No prompt was sent. |
+| Claude Code | No |
+| Grok Build (xAI CLI) | Partly: it starts. No prompt was sent. |
+| Antigravity | No. We did not have the `agy` program. |
+
+## Your data and your accounts
+
+- Roots never reads the login files of your agents.
+- Roots never changes who bills you unless you confirm it.
+- Roots keeps conversations on your computer. When you switch agents, the new agent gets the recent conversation.
+- Roots removes common key formats before it saves text. It cannot find every secret, so do not paste secrets.
+
+For all login methods, rules and risks, read [docs/provider-compliance.md](docs/provider-compliance.md).
+
+## For developers
+
+```sh
+bunx tsc --noEmit                        # check types
+bun test tests/controller.test.ts        # run one test file
+bun test                                 # run all tests, no keys necessary
+bun run build                            # make one program file: dist/roots
+bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real prompt
+```
+
+| Folder | Contents |
+|---|---|
+| `src/core` | Contracts, controller, login rules, handoff, permissions |
+| `src/harnesses` | One adapter for each agent |
+| `src/storage` | SQLite database |
+| `src/config` | Settings and keys |
+| `src/cli` | Terminal interface and commands |
+
+To add a different ACP agent, run `roots agents add <id> --command <program> --args <arguments>`. Then opt in to its login method.
+
+The approved artwork is [not here yet](assets/branding/README.md), so the start screen shows a temporary logo.
