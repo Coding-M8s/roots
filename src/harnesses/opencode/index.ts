@@ -1,0 +1,91 @@
+/**
+ * OpenCode driver: `opencode acp`. OpenCode drives whatever provider credentials it holds, including
+ * Claude Pro/Max OAuth, ChatGPT plan and Copilot logins, so Roots gates EVERY session creation, model
+ * switch and turn on the effective model's provider (`provider/model` id) and that provider's auth type
+ * from `opencode auth list` (never auth.json):
+ *   - anthropic + OAuth: always refused (restricted).
+ *   - any other OAuth/unknown-type login: refused unless the instance opted in to `opencode_oauth_providers`.
+ *   - API-key, env-key, local (ollama) and OpenCode's own (zen/free) models: allowed.
+ * Billing mode stays "unknown" because it depends on the chosen provider.
+ */
+import { AUTH_METHODS, defaultAuthMethodId, evaluateOpencodeModel, parseOpencodeAuthList, type OpencodeCredential } from "../../core/compliance.ts";
+import type { AgentInstanceConfig, DriverContext, DriverDefinition, ModelInfo } from "../../core/types.ts";
+import { AcpAdapter } from "../acp/adapter.ts";
+import { runCommand, stripAnsi } from "../util.ts";
+
+export const BLOCKED_MODEL_NOTE = "(blocked: subscription login)";
+
+export interface OpencodeDeps {
+  /** Test seam: returns the stdout of `opencode auth list`. */
+  runAuthList?: (exe: string, env: Record<string, string | undefined>) => Promise<string>;
+}
+
+async function defaultAuthList(exe: string, env: Record<string, string | undefined>): Promise<string> {
+  const r = await runCommand([exe, "auth", "list"], { env, timeoutMs: 15000 });
+  if (r.timedOut || r.code !== 0) throw new Error(`\`opencode auth list\` failed (exit ${r.code ?? "timeout"})`);
+  return r.stdout + r.stderr;
+}
+
+/** Parse `opencode models`: one `provider/model` id per line. */
+export function parseOpencodeModels(out: string): ModelInfo[] {
+  return stripAnsi(out)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^[\w.\-]+\/\S+$/.test(l))
+    .map((id) => ({ id, displayName: id }));
+}
+
+export function createOpencodeAdapter(
+  instance: AgentInstanceConfig,
+  ctx: DriverContext,
+  overrides: Partial<ConstructorParameters<typeof AcpAdapter>[0]> = {},
+  deps: OpencodeDeps = {},
+) {
+  const exeOf = () => instance.executable ?? "opencode";
+  const credentials = async (): Promise<OpencodeCredential[]> => {
+    const exe = Bun.which(exeOf()) ?? exeOf();
+    return parseOpencodeAuthList(await (deps.runAuthList ?? defaultAuthList)(exe, instance.env ?? {}));
+  };
+  return new AcpAdapter({
+    driverId: "opencode",
+    instance,
+    ctx,
+    executables: ["opencode"],
+    command: (exe) => ({ command: exe, args: ["acp", ...(instance.args ?? [])] }),
+    buildEnv: () => ({}),
+    // No ACP authenticate: the advertised "opencode-login" method just says
+    // "run `opencode auth login` in the terminal".
+    cliModels: async (exe, env) => {
+      const r = await runCommand([exe, "models"], { env, timeoutMs: 30000 });
+      return parseOpencodeModels(r.stdout);
+    },
+    gateModel: async (modelId) => {
+      let creds: OpencodeCredential[];
+      try {
+        creds = await credentials();
+      } catch (e) {
+        // Fail closed: without the auth list we cannot prove the provider is not a subscription login.
+        return `Cannot verify OpenCode's provider login type, so Roots refuses to run: ${e instanceof Error ? e.message : String(e)}`;
+      }
+      const g = evaluateOpencodeModel(instance, modelId, creds);
+      return g.allowed ? null : g.reason;
+    },
+    annotateModels: async (models) => {
+      const creds = await credentials();
+      return models.map((m) => {
+        const g = evaluateOpencodeModel(instance, m.id, creds);
+        return g.allowed ? m : { ...m, description: [m.description, BLOCKED_MODEL_NOTE].filter(Boolean).join(" ") };
+      });
+    },
+    ...overrides,
+  });
+}
+
+export const opencodeDriver: DriverDefinition = {
+  id: "opencode",
+  displayName: "OpenCode",
+  executables: ["opencode"],
+  authMethods: AUTH_METHODS.opencode,
+  defaultAuthMethodId: defaultAuthMethodId("opencode"),
+  createAdapter: (instance, ctx) => createOpencodeAdapter(instance, ctx),
+};

@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import { checkAuthAllowed } from "../src/core/compliance.ts";
+import { makeApp } from "./helpers.ts";
+
+describe("compliance via ConfigService", () => {
+  test("defaults: one instance per builtin driver, all permitted", () => {
+    const { config } = makeApp({ instances: [] });
+    expect(config.listInstances().map((i) => i.id).sort()).toEqual(["claude", "codex", "cursor", "grok", "opencode"]);
+    for (const i of config.listInstances()) expect(checkAuthAllowed(i).allowed).toBe(true);
+  });
+  test("claude_code_login is unclear: blocked until opt-in, optOut re-blocks", () => {
+    const { config } = makeApp({ instances: [] });
+    config.setAuthMethod("claude", "claude_code_login", { confirmBillingChange: true });
+    const gate = checkAuthAllowed(config.getInstance("claude")!);
+    expect(gate.allowed).toBe(false);
+    expect(gate.allowed === false && gate.reason).toMatch(/off by default/);
+    config.optIn("claude", "claude_code_login");
+    expect(checkAuthAllowed(config.getInstance("claude")!).allowed).toBe(true);
+    config.optOut("claude", "claude_code_login");
+    expect(checkAuthAllowed(config.getInstance("claude")!).allowed).toBe(false);
+  });
+  test("claude defaults to the API key method", () => {
+    const { config } = makeApp({ instances: [] });
+    expect(config.getInstance("claude")!.authMethodId).toBe("anthropic_api_key");
+  });
+  test("migration: legacy claude_subscription maps to claude_code_login without opt-in", () => {
+    const { repos, config } = makeApp({ instances: [] });
+    repos.instances.upsert({ id: "claude", driverId: "claude", displayName: "Claude Code", authMethodId: "claude_subscription", optedInAuthMethods: ["claude_subscription", "x"], enabled: true });
+    config.reload();
+    const i = config.getInstance("claude")!;
+    expect(i.authMethodId).toBe("claude_code_login");
+    expect(i.optedInAuthMethods).toEqual(["x"]);
+    expect(checkAuthAllowed(i).allowed).toBe(false);
+  });
+  test("migration drops a stale legacy opt-in even when the method was already switched", () => {
+    const { repos, config } = makeApp({ instances: [] });
+    repos.instances.upsert({ id: "claude", driverId: "claude", displayName: "Claude Code", authMethodId: "anthropic_api_key", optedInAuthMethods: ["claude_subscription"], enabled: true });
+    config.reload();
+    expect(config.getInstance("claude")!.optedInAuthMethods).toEqual([]);
+  });
+  test("setInstanceOption: claudeConfigDir and trustProjectMcp", () => {
+    const { config } = makeApp({ instances: [] });
+    config.setInstanceOption("claude", "claudeConfigDir", "/home/u/.claude-personal");
+    expect(config.getInstance("claude")!.claudeConfigDir).toBe("/home/u/.claude-personal");
+    config.setInstanceOption("claude", "claudeConfigDir", "-");
+    expect(config.getInstance("claude")!.claudeConfigDir).toBeUndefined();
+    config.setInstanceOption("claude", "trustProjectMcp", "true");
+    expect(config.getInstance("claude")!.trustProjectMcp).toBe(true);
+    expect(() => config.setInstanceOption("claude", "trustProjectMcp", "yes")).toThrow();
+    expect(() => config.setInstanceOption("claude", "bogus", "x")).toThrow(/Unknown setting/);
+    expect(() => config.setInstanceOption("codex", "claudeConfigDir", "/x")).toThrow(/Claude-only/);
+  });
+  test("unclear method blocked until optIn; optOut re-blocks", () => {
+    const { config } = makeApp({ instances: [] });
+    config.setAuthMethod("codex", "chatgpt_login", { confirmBillingChange: true });
+    expect(checkAuthAllowed(config.getInstance("codex")!).allowed).toBe(false);
+    config.optIn("codex", "chatgpt_login");
+    expect(checkAuthAllowed(config.getInstance("codex")!).allowed).toBe(true);
+    config.optOut("codex", "chatgpt_login");
+    expect(checkAuthAllowed(config.getInstance("codex")!).allowed).toBe(false);
+  });
+  test("setAuthMethod across billing modes throws without confirm", () => {
+    const { config } = makeApp({ instances: [] });
+    expect(() => config.setAuthMethod("codex", "chatgpt_login", { confirmBillingChange: false })).toThrow(/Billing mode/);
+    expect(config.getInstance("codex")!.authMethodId).toBe("openai_api_key");
+    config.setAuthMethod("codex", "codex_provider_key", { confirmBillingChange: false }); // same mode ok
+  });
+  test("db overrides persist and addAcpInstance works", () => {
+    const { config, repos } = makeApp({ instances: [] });
+    config.optIn("grok", "grok_login");
+    config.addAcpInstance({ id: "my-acp", displayName: "My ACP", executable: "/bin/agent", args: ["acp"] });
+    config.reload();
+    expect(config.getInstance("grok")!.optedInAuthMethods).toEqual(["grok_login"]);
+    expect(config.getInstance("my-acp")!.driverId).toBe("acp");
+    expect(repos.instances.list().length).toBe(2);
+  });
+});
+
+describe("ConfigService change events", () => {
+  test("setAuthMethod / optIn / addAcpInstance notify listeners with prev and next", () => {
+    const { config } = makeApp({ instances: [] });
+    const seen: string[] = [];
+    const off = config.onChange((id, prev, next) => seen.push(`${id}:${prev?.authMethodId ?? "-"}>${next.authMethodId}`));
+    config.setAuthMethod("codex", "codex_provider_key", { confirmBillingChange: false });
+    config.optIn("codex", "chatgpt_login");
+    config.addAcpInstance({ id: "x", displayName: "X", executable: "x" });
+    expect(seen.length).toBe(3);
+    expect(seen[0]).toBe("codex:openai_api_key>codex_provider_key");
+    off();
+    config.optOut("codex", "chatgpt_login");
+    expect(seen.length).toBe(3);
+  });
+  test("a throwing listener cannot break config writes", () => {
+    const { config } = makeApp({ instances: [] });
+    config.onChange(() => { throw new Error("boom"); });
+    config.setAuthMethod("codex", "codex_provider_key", { confirmBillingChange: false });
+    expect(config.getInstance("codex")!.authMethodId).toBe("codex_provider_key");
+  });
+  test("clearLastModel and native auth bookkeeping", () => {
+    const { config } = makeApp({ instances: [] });
+    config.setLastModel("codex", "m"); config.clearLastModel("codex");
+    expect(config.lastModelByInstance.codex).toBeUndefined();
+    config.setNativeAuthMethod("s:codex", "a");
+    expect(config.getNativeAuthMethod("s:codex")).toBe("a");
+    config.setNativeAuthMethod("s:codex", undefined);
+    expect(config.getNativeAuthMethod("s:codex")).toBeUndefined();
+  });
+});

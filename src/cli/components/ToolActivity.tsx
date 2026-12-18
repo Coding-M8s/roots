@@ -1,0 +1,32 @@
+import React from "react";
+import { Box, Text } from "ink";
+import type { ToolCallState } from "../../core/controller.ts";
+import { COLORS } from "../branding.ts";
+import { useSpinner } from "../hooks.ts";
+
+export function ToolLine({ tool }: { tool: ToolCallState }) {
+  const running = tool.status === "running" || tool.status === "pending";
+  const spin = useSpinner(running);
+  const color = tool.status === "failed" ? "red" : COLORS.leaf;
+  return (
+    <Box>
+      <Text color={color}>{running ? `${spin} ` : "⏺ "}</Text>
+      <Text dimColor={!running} wrap="truncate-end">{tool.title}</Text>
+      {tool.status === "failed" && <Text color="red"> (failed)</Text>}
+    </Box>
+  );
+}
+
+/** Running tools plus the last few finished ones from the live turn. */
+export function ToolActivity({ tools }: { tools: Record<string, ToolCallState> }) {
+  const all = Object.values(tools);
+  const running = all.filter((t) => t.status === "running" || t.status === "pending");
+  const done = all.filter((t) => t.status === "completed" || t.status === "failed").slice(-3);
+  const hidden = all.length - running.length - done.length;
+  return (
+    <Box flexDirection="column">
+      {hidden > 0 && <Text dimColor>  … {hidden} earlier tool call{hidden > 1 ? "s" : ""}</Text>}
+      {[...done, ...running].map((t) => <ToolLine key={t.toolCallId} tool={t} />)}
+    </Box>
+  );
+}

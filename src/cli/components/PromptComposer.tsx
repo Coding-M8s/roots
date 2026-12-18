@@ -1,0 +1,178 @@
+import React, { useEffect, useReducer, useRef } from "react";
+import { Box, Text, useInput, usePaste } from "ink";
+import { COLORS } from "../branding.ts";
+import { filterCommands } from "../slash.ts";
+import { SlashCommandMenu } from "./SlashCommandMenu.tsx";
+
+export interface ComposerProps {
+  busy: boolean;
+  /** When false (pickers / permission prompt own the keyboard) the composer ignores input. */
+  active?: boolean;
+  /** Previously submitted prompts, oldest first. */
+  history?: string[];
+  onSubmit: (text: string) => void;
+  /** Esc / Ctrl+C while a turn is running. */
+  onInterrupt: () => void;
+  /** Double Ctrl+C on empty input, or Ctrl+D. */
+  onExit: () => void;
+}
+
+const MAX_LINES = 10;
+
+interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
+
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit }: ComposerProps) {
+  const [, bump] = useReducer((x: number) => x + 1, 0);
+  const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const set = (v: string, c = v.length) => { b.v = v; b.c = Math.max(0, Math.min(c, v.length)); b.menu = 0; b.menuOff = false; b.armed = false; bump(); };
+  const insert = (s: string) => set(b.v.slice(0, b.c) + s + b.v.slice(b.c), b.c + s.length);
+
+  const menuOpen = () => !b.menuOff && b.v.startsWith("/") && !/\s/.test(b.v) && filterCommands(b.v).length > 0;
+
+  const submit = (text: string) => {
+    const t = text.trim();
+    if (!t || busy) return;
+    b.hist = -1; b.draft = "";
+    set("");
+    onSubmit(t);
+  };
+
+  const lineInfo = () => {
+    const before = b.v.slice(0, b.c);
+    const row = before.split("\n").length - 1;
+    const col = before.length - (before.lastIndexOf("\n") + 1);
+    return { row, col, rows: b.v.split("\n") };
+  };
+
+  useInput((input, key) => {
+    // --- exit / interrupt -------------------------------------------------
+    if (key.ctrl && input === "c") {
+      if (b.v) { set(""); return; }
+      if (busy) { onInterrupt(); return; }
+      if (b.armed) { onExit(); return; }
+      b.armed = true; bump();
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => { b.armed = false; bump(); }, 2000);
+      return;
+    }
+    if (key.ctrl && input === "d") { if (!b.v) onExit(); return; }
+    if (key.escape) {
+      if (busy) onInterrupt();
+      else if (menuOpen()) { b.menuOff = true; bump(); }
+      return;
+    }
+
+    // --- newline / submit ---------------------------------------------------
+    if ((key.ctrl && input === "j") || input === "\n" || (key.return && (key.shift || key.meta))) { insert("\n"); return; }
+    if (key.return) {
+      if (menuOpen()) {
+        const list = filterCommands(b.v);
+        const cmd = list[Math.min(b.menu, list.length - 1)]!;
+        if (b.v === `/${cmd.name}`) { submit(b.v); return; }
+        if (cmd.args && cmd.argRequired) { set(`/${cmd.name} `); return; }
+        submit(`/${cmd.name}`);
+        return;
+      }
+      if (b.c === b.v.length && b.v.endsWith("\\")) { set(b.v.slice(0, -1) + "\n"); return; }
+      submit(b.v);
+      return;
+    }
+
+    // --- menu / history / cursor -------------------------------------------
+    if (key.tab) {
+      if (menuOpen()) {
+        const list = filterCommands(b.v);
+        const cmd = list[Math.min(b.menu, list.length - 1)]!;
+        set(`/${cmd.name}${cmd.args ? " " : ""}`);
+      }
+      return;
+    }
+    if (key.upArrow) {
+      if (menuOpen()) { const n = filterCommands(b.v).length; b.menu = (b.menu - 1 + n) % n; bump(); return; }
+      const { row, col, rows } = lineInfo();
+      if (row > 0) {
+        const prev = rows[row - 1]!;
+        const start = rows.slice(0, row - 1).join("\n").length + (row - 1 > 0 ? 1 : 0);
+        b.c = start + Math.min(col, prev.length); bump(); return;
+      }
+      if (!history.length) return;
+      if (b.hist === -1) b.draft = b.v;
+      b.hist = Math.min(history.length - 1, b.hist + 1);
+      const v = history[history.length - 1 - b.hist]!;
+      b.v = v; b.c = v.length; b.menuOff = true; bump();
+      return;
+    }
+    if (key.downArrow) {
+      if (menuOpen()) { const n = filterCommands(b.v).length; b.menu = (b.menu + 1) % n; bump(); return; }
+      const { row, col, rows } = lineInfo();
+      if (row < rows.length - 1) {
+        const start = rows.slice(0, row + 1).join("\n").length + 1;
+        b.c = start + Math.min(col, rows[row + 1]!.length); bump(); return;
+      }
+      if (b.hist === -1) return;
+      b.hist--;
+      const v = b.hist === -1 ? b.draft : history[history.length - 1 - b.hist]!;
+      b.v = v; b.c = v.length; b.menuOff = true; bump();
+      return;
+    }
+    if (key.leftArrow) { b.c = Math.max(0, b.c - 1); bump(); return; }
+    if (key.rightArrow) { b.c = Math.min(b.v.length, b.c + 1); bump(); return; }
+    if (key.home || (key.ctrl && input === "a")) { b.c = b.v.lastIndexOf("\n", b.c - 1) + 1; bump(); return; }
+    if (key.end || (key.ctrl && input === "e")) {
+      const nl = b.v.indexOf("\n", b.c);
+      b.c = nl === -1 ? b.v.length : nl; bump(); return;
+    }
+    if (key.ctrl && input === "u") { const s = b.v.lastIndexOf("\n", b.c - 1) + 1; set(b.v.slice(0, s) + b.v.slice(b.c), s); return; }
+    if (key.ctrl && input === "k") { const nl = b.v.indexOf("\n", b.c); set(b.v.slice(0, b.c) + (nl === -1 ? "" : b.v.slice(nl)), b.c); return; }
+    if (key.ctrl && input === "w") {
+      const m = /\S*\s*$/.exec(b.v.slice(0, b.c));
+      const s = m ? b.c - m[0].length : b.c;
+      set(b.v.slice(0, s) + b.v.slice(b.c), s); return;
+    }
+    // Terminals commonly send DEL (0x7f) for Backspace, which Ink reports as key.delete.
+    if (key.backspace || key.delete) { if (b.c > 0) set(b.v.slice(0, b.c - 1) + b.v.slice(b.c), b.c - 1); return; }
+    if (key.ctrl || key.meta || !input) return;
+    insert(input.replace(/\r\n?/g, "\n"));
+  }, { isActive: active });
+
+  // Bracketed paste arrives as one string; keep it verbatim.
+  usePaste((text) => { insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
+
+  // --- render ---------------------------------------------------------------
+  const { row, col, rows } = lineInfo();
+  const first = Math.max(0, Math.min(rows.length - MAX_LINES, row - MAX_LINES + 1));
+  const visible = rows.slice(first, first + MAX_LINES);
+  const list = menuOpen() ? filterCommands(b.v) : [];
+
+  return (
+    <Box flexDirection="column">
+      <Box borderStyle="single" borderColor="gray" borderLeft={false} borderRight={false} flexDirection="column">
+        {first > 0 && <Text dimColor>  … {first} earlier line{first > 1 ? "s" : ""}</Text>}
+        {visible.map((ln, k) => {
+          const r = first + k;
+          const prefix = r === 0 ? "> " : "  ";
+          const hasCursor = active && r === row;
+          return (
+            <Text key={r} color={undefined}>
+              <Text color={COLORS.leaf}>{prefix}</Text>
+              {hasCursor ? (
+                <>
+                  {ln.slice(0, col)}
+                  <Text inverse>{ln[col] ?? " "}</Text>
+                  {ln.slice(col + 1)}
+                </>
+              ) : ln}
+              {r === 0 && !b.v && !busy ? <Text dimColor> Ask anything, or type / for commands</Text> : null}
+            </Text>
+          );
+        })}
+      </Box>
+      {b.armed ? <Text dimColor>Press Ctrl+C again to exit</Text> : null}
+      {list.length > 0 && <SlashCommandMenu query={b.v} selected={Math.min(b.menu, list.length - 1)} commands={list} />}
+    </Box>
+  );
+}
+

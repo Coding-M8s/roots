@@ -1,0 +1,36 @@
+{
+  "name": "roots",
+  "version": "0.1.0",
+  "description": "Roots — a terminal-native, multi-agent coding interface for the Timber ecosystem",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "roots": "./bin/roots"
+  },
+  "scripts": {
+    "dev": "bun run src/cli/main.tsx",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "db:generate": "drizzle-kit generate",
+    "build": "bun run scripts/build.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.0",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.331",
+    "cli-highlight": "^2.1.11",
+    "drizzle-orm": "^0.45.4",
+    "ink": "8",
+    "marked": "18",
+    "marked-terminal": "^8.0.0",
+    "react": "19",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/marked-terminal": "^6.1.1",
+    "@types/react": "^19.3.1",
+    "drizzle-kit": "^0.31.11",
+    "ink-testing-library": "^4.0.0",
+    "typescript": "^7.0.2"
+  }
+}
