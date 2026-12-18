@@ -389,7 +389,9 @@ export class RootsController {
 
   private async ensureNative(adapter: AgentAdapter, sess: SessionView, inst: AgentInstanceConfig): Promise<{ native: AgentSession; isNew: boolean; notice?: string }> {
     const key = `${sess.id}:${inst.id}`;
-    const cached = this.liveSessions.get(key);
+    let cached = this.liveSessions.get(key);
+    // The process that held the cached session is gone: forget the handle and resume it below.
+    if (cached && adapter.isSessionLive?.(cached) === false) { this.liveSessions.delete(key); cached = undefined; }
     if (cached) return { native: cached, isNew: false };
     const opts = { rootsSessionId: sess.id, cwd: sess.projectPath, modelId: sess.activeModelId ?? undefined };
     const row = this.repos.native.get(sess.id, inst.id);
@@ -534,6 +536,7 @@ export class RootsController {
     const rebuild = () => { turn.text = [...segments.values()].filter((t) => t.length > 0).join("\n\n"); };
     let terminal: AgentEvent["type"] | undefined;
     let terminalError: string | undefined;
+    let sessionGone = false;
     let lastPersist = 0;
     let persistedNativeId = native.nativeSessionId;
     const it = adapter.execute(native, { turnId, prompt, handoffContext }, signal)[Symbol.asyncIterator]();
@@ -586,7 +589,10 @@ export class RootsController {
           case "permission.requested": this.permissions.track(adapter, e); this.syncPermissions(turn); break;
           case "permission.resolved": this.permissions.drop(e.requestId); this.syncPermissions(turn); break;
           case "turn.completed": case "execution.cancelled": terminal = e.type; break;
-          case "execution.error": terminal = e.type; terminalError = e.message; this.state.error = e.message; break;
+          case "execution.error":
+            terminal = e.type; terminalError = e.message; this.state.error = e.message;
+            if (e.sessionGone) sessionGone = true;
+            break;
         }
         if (native.nativeSessionId !== persistedNativeId) { persistedNativeId = native.nativeSessionId; this.persistNative(sess.id, inst, native); }
         this.notify();
@@ -607,7 +613,11 @@ export class RootsController {
     // 6. Finalize. Only turn.completed flips the message to 'complete'.
     await withTimeout(this.permissions.cancelAll(), DISPOSE_TIMEOUT_MS);
     this.syncPermissions(turn);
-    this.persistNative(sess.id, inst, native);
+    if (sessionGone) {
+      // The agent no longer has this session: forget it so the next send starts a new one with a full handoff.
+      this.dropLive(instanceId, sess.id);
+      this.repos.native.delete(sess.id, instanceId);
+    } else this.persistNative(sess.id, inst, native);
     this.repos.messages.update(assistant.id, {
       content: turn.text, status: terminal === "turn.completed" ? "complete" : terminal === "execution.error" ? "error" : "interrupted",
     });

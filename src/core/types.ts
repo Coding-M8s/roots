@@ -9,7 +9,7 @@
 // Drivers, instances, auth, billing
 // ---------------------------------------------------------------------------
 
-export type DriverId = "claude" | "codex" | "cursor" | "grok" | "opencode" | "acp" | "mock";
+export type DriverId = "claude" | "codex" | "cursor" | "grok" | "opencode" | "antigravity" | "acp" | "mock";
 
 /** How a turn is paid for. Never inferred from "is logged in". */
 export type ExecutionMode = "subscription" | "api_key" | "local" | "other" | "unknown";
@@ -197,7 +197,13 @@ export type AgentEventBody =
       costUsd?: number;
     }
   | { type: "turn.completed"; stopReason: "end_turn" | "max_tokens" | "refusal" | "other" }
-  | { type: "execution.error"; message: string; recoverable: boolean }
+  | {
+      type: "execution.error";
+      message: string;
+      recoverable: boolean;
+      /** The native session no longer exists, so the controller must forget it. */
+      sessionGone?: boolean;
+    }
   | { type: "execution.cancelled" };
 
 export type AgentEvent = EventEnvelope & AgentEventBody;
@@ -219,6 +225,8 @@ export interface AgentAdapter {
   createSession(options: SessionOptions): Promise<AgentSession>;
   resumeSession?(nativeId: string, options: SessionOptions): Promise<AgentSession>;
   setModel?(session: AgentSession, modelId: string): Promise<void>;
+  /** False when the process that held this session is gone. The controller then resumes it instead of reusing the handle. */
+  isSessionLive?(session: AgentSession): boolean;
 
   /**
    * Run one turn. Must yield turn.started first and exactly one terminal event:

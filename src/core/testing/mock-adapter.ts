@@ -14,6 +14,8 @@ export interface MockScript {
   holdUntilAbort?: boolean;
   /** Emit execution.error instead of completing. */
   failWith?: string;
+  /** With failWith: mark the error as "native session no longer exists". */
+  sessionGone?: boolean;
   /** Multi-message turn: each entry is its own messageId (delta + completed), in order. Replaces `deltas`. */
   messages?: string[];
   /** createSession returns an empty native id; execute() learns it and emits session.started (like Claude). */
@@ -51,6 +53,8 @@ export class MockAdapter implements AgentAdapter {
   permissionResponses: { requestId: string; optionId: string }[] = [];
   modelSet: string[] = [];
   disposed = false;
+  /** isSessionLive result (false simulates a dead agent process). */
+  alive = true;
   cancelCalls = 0;
   private waiters = new Map<string, (optionId: string) => void>();
 
@@ -81,6 +85,7 @@ export class MockAdapter implements AgentAdapter {
     if (this.opts.resumeFails) throw new Error("no such native session");
     return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId: nativeId, cwd: o.cwd, modelId: o.modelId };
   }
+  isSessionLive() { return this.alive; }
   async setModel(_s: AgentSession, modelId: string) { this.modelSet.push(modelId); }
 
   async *execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
@@ -145,7 +150,7 @@ export class MockAdapter implements AgentAdapter {
       if (!signal.aborted) await new Promise<void>((r) => signal.addEventListener("abort", () => r(), { once: true }));
       return yield ev({ type: "execution.cancelled" });
     }
-    if (s.failWith) return yield ev({ type: "execution.error", message: s.failWith, recoverable: false });
+    if (s.failWith) return yield ev({ type: "execution.error", message: s.failWith, recoverable: false, ...(s.sessionGone ? { sessionGone: true } : {}) });
     if (s.deltas) yield ev({ type: "message.completed", messageId: msgId, text: s.deltas.join("") });
     yield ev({ type: "turn.completed", stopReason: "end_turn" });
     if (s.afterTerminal) {

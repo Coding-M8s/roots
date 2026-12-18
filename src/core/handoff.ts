@@ -23,13 +23,15 @@ const HEADER = [
 ].join("\n");
 
 const trunc = (t: string, n: number) => (t.length > n ? t.slice(0, n) + "…" : t);
+/** Some agents run a known slash command found anywhere in a prompt: break quoted ones with a word joiner. */
+const escapeSlash = (t: string) => t.replace(/(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu, "/\u2060");
 const oneLine = (t: string) => t.replace(/\s+/g, " ").trim();
 
 function render(m: MessageRow): string {
   const who = m.role === "user" ? "User" : m.role === "assistant" ? `Assistant${m.instanceId ? ` (${m.instanceId})` : ""}` : m.role === "tool" ? "Tool" : m.role;
   const flag = m.status === "complete" ? "" : ` [${m.status}]`;
   const body = m.role === "tool" ? trunc(oneLine(m.content), MAX_TOOL) : trunc(m.content.trim(), MAX_MSG);
-  return `- ${who}${flag}: ${body}`;
+  return `- ${who}${flag}: ${escapeSlash(body)}`;
 }
 
 function filesTouched(msgs: MessageRow[]): string[] {
@@ -64,7 +66,7 @@ export class HandoffService {
       if (files.length) parts.push(`Files touched since then: ${files.join(", ")}`);
     } else {
       const first = msgs.find((m) => m.role === "user");
-      if (first) parts.push(`Task (first user request):\n${trunc(first.content.trim(), MAX_MSG)}`);
+      if (first) parts.push(`Task (first user request):\n${escapeSlash(trunc(first.content.trim(), MAX_MSG))}`);
       parts.push([`Recent transcript (last ${RECENT} messages):`, ...msgs.slice(-RECENT).map(render)].join("\n"));
       const files = filesTouched(msgs);
       if (files.length) parts.push(`Files touched: ${files.join(", ")}`);

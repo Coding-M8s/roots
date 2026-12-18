@@ -1,17 +1,19 @@
 /**
- * Grok Build driver: `grok agent stdio` (documented ACP server).
+ * Grok Build driver: `grok agent stdio` (documented ACP server). Checked against grok 1.0.116 and
+ * https://docs.grok.com/build/cli/headless-scripting.
  *
- * Auth isolation (verified against grok 1.0.92):
- *  - Grok keeps its login in $GROK_HOME (default ~/.grok) and advertises a
- *    "cached_token" ACP auth method only when that login exists.
- *  - xai_api_key: run with GROK_HOME=<dataDir>/grok-home/<instance> (empty, Roots-owned)
- *    and a private --leader-socket inside it, so the user's stored login and the
- *    default shared leader (~/.grok/leader.sock) are never used. XAI_API_KEY is
- *    passed via child env. We never call ACP authenticate in this mode.
- *    Limitation: whether `grok agent stdio` accepts XAI_API_KEY without an
- *    authenticate call could not be live-verified without a key.
- *  - grok_login (unclear compliance, opt-in only): default home; ACP
- *    authenticate("cached_token") uses Grok's own cache. XAI_API_KEY is stripped.
+ * Auth:
+ *  - Grok keeps its login in $GROK_HOME (default ~/.grok). Its ACP `initialize` advertises "grok.com"
+ *    (opens a browser login: Roots never calls it), "xai.api_key" and, when a login exists, "cached_token".
+ *  - xai_api_key: run with GROK_HOME=<dataDir>/grok-home/<instance> (empty, Roots-owned) and a private
+ *    --leader-socket inside it, so the stored login and the shared leader (~/.grok/leader.sock) are never
+ *    used. XAI_API_KEY goes in the child env. Roots calls authenticate("xai.api_key", {headless: true}) when
+ *    advertised, and continues without it when not. An empty GROK_HOME still loads MCP servers, hooks, rules,
+ *    skills and agents from the user's Claude and Cursor config, so the ten GROK_{CLAUDE,CURSOR}_*_ENABLED
+ *    switches are set to "0" in this mode only. Claude plugins and ~/.agents skills still load (no switch found).
+ *  - grok_login (unclear compliance, opt-in only): default home; authenticate("cached_token", {headless: true})
+ *    uses Grok's own cache. If that method is not advertised, Roots fails with a "run `grok login`" message.
+ *    XAI_API_KEY is stripped.
  */
 import { chmod, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,6 +21,18 @@ import { AUTH_METHODS, checkAuthAllowed, defaultAuthMethodId } from "../../core/
 import type { AgentInstanceConfig, DriverContext, DriverDefinition, ModelInfo } from "../../core/types.ts";
 import { AcpAdapter } from "../acp/adapter.ts";
 import { runCommand, stripAnsi } from "../util.ts";
+
+const NOT_SIGNED_IN = "Grok is not signed in. Run `grok login` in your terminal.";
+
+/** Switches that stop Grok loading Claude and Cursor config (MCP servers, hooks, rules, skills, agents). */
+const FOREIGN_CONFIG_OFF: Record<string, string> = Object.fromEntries(
+  ["CLAUDE", "CURSOR"].flatMap((p) => ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS"].map((k) => [`GROK_${p}_${k}_ENABLED`, "0"])),
+);
+
+export interface GrokDeps {
+  /** Test seam: returns the output of `grok models`. */
+  runModels?: (exe: string, env: Record<string, string | undefined>) => Promise<string>;
+}
 
 export function grokHome(ctx: DriverContext, instanceId: string): string {
   return join(ctx.dataDir, "grok-home", instanceId);
@@ -36,7 +50,17 @@ export function parseGrokModels(out: string): ModelInfo[] {
   return models;
 }
 
-export function createGrokAdapter(instance: AgentInstanceConfig, ctx: DriverContext, overrides: Partial<ConstructorParameters<typeof AcpAdapter>[0]> = {}) {
+async function defaultModels(exe: string, env: Record<string, string | undefined>): Promise<string> {
+  const r = await runCommand([exe, "models"], { env, timeoutMs: 20000 });
+  return stripAnsi(r.stdout + r.stderr);
+}
+
+export function createGrokAdapter(
+  instance: AgentInstanceConfig,
+  ctx: DriverContext,
+  overrides: Partial<ConstructorParameters<typeof AcpAdapter>[0]> = {},
+  deps: GrokDeps = {},
+) {
   const home = grokHome(ctx, instance.id);
   const isKey = (id: string) => id === "xai_api_key";
   return new AcpAdapter({
@@ -64,13 +88,20 @@ export function createGrokAdapter(instance: AgentInstanceConfig, ctx: DriverCont
     }),
     buildEnv: ({ method, secret }) =>
       isKey(method.id)
-        ? { GROK_HOME: home, XAI_API_KEY: secret, GROK_CODE_XAI_API_KEY: secret }
+        ? { GROK_HOME: home, XAI_API_KEY: secret, GROK_CODE_XAI_API_KEY: secret, ...FOREIGN_CONFIG_OFF }
         : { XAI_API_KEY: undefined, GROK_CODE_XAI_API_KEY: undefined },
-    acpAuthMethodId: (method) => (method.id === "grok_login" ? "cached_token" : undefined),
-    loginCheck: async () => ({
-      ready: true,
-      detail: "Grok login verified on first prompt (run `grok login` in your terminal if it fails)",
-    }),
+    // Never "grok.com": it opens a browser login.
+    acpAuthMethodId: (method) =>
+      isKey(method.id)
+        ? { methodId: "xai.api_key", meta: { headless: true } }
+        : method.id === "grok_login"
+          ? { methodId: "cached_token", ifMissing: { fail: NOT_SIGNED_IN }, meta: { headless: true } }
+          : undefined,
+    loginCheck: async (exe, env) => {
+      const out = await (deps.runModels ?? defaultModels)(exe, env);
+      if (!out.trim()) return { ready: false, detail: "Could not check the Grok login: `grok models` returned nothing." };
+      return /not authenticated/i.test(out) ? { ready: false, detail: NOT_SIGNED_IN } : { ready: true, detail: "Signed in (grok_login)" };
+    },
     cliModels: async (exe, env) => {
       const r = await runCommand([exe, "models"], { env, timeoutMs: 20000 });
       return parseGrokModels(r.stdout);
@@ -81,7 +112,7 @@ export function createGrokAdapter(instance: AgentInstanceConfig, ctx: DriverCont
 
 export const grokDriver: DriverDefinition = {
   id: "grok",
-  displayName: "Grok Build",
+  displayName: "Grok Build (xAI CLI)",
   executables: ["grok"],
   authMethods: AUTH_METHODS.grok,
   defaultAuthMethodId: defaultAuthMethodId("grok"),

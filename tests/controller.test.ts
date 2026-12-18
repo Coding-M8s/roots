@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ConfigService } from "../src/config/config.ts";
 import { RootsController } from "../src/core/controller.ts";
+import { HandoffService } from "../src/core/handoff.ts";
 import { PERMISSION_CANCELLED } from "../src/core/permissions.ts";
 import { AdapterRegistry, DriverRegistry, InstanceRegistry } from "../src/core/registry.ts";
 import { createMockDriver } from "../src/core/testing/mock-adapter.ts";
@@ -100,6 +101,70 @@ describe("turns", () => {
 });
 
 describe("native sessions and handoff", () => {
+  test("sessionGone drops the native session; next send starts a new one with a full handoff", async () => {
+    const { ctl, repos, adapter, events } = makeApp();
+    const s = await ctl.newSession(NOW);
+    await ctl.switchAgent("mock-a");
+    await ctl.send("first");
+    const a = adapter("mock-a");
+    expect(repos.native.get(s.id, "mock-a")).toBeDefined();
+
+    a.script = { failWith: "gone", sessionGone: true };
+    await ctl.send("second");
+    expect(events.some((e) => e.type === "execution.error" && e.sessionGone === true)).toBe(true);
+    expect(repos.native.get(s.id, "mock-a")).toBeUndefined();
+    expect(a.created.length).toBe(1);
+
+    a.script = { deltas: ["ok"] };
+    await ctl.send("third");
+    expect(a.created.length).toBe(2);
+    expect(a.resumed).toEqual([]);
+    expect(a.received[2]!.handoffContext).toContain("first");
+    expect(ctl.getState().error).toBeUndefined();
+    expect(repos.native.get(s.id, "mock-a")?.nativeSessionId).toBe(a.created[1]!);
+  });
+
+  test("an unrelated error keeps the native session", async () => {
+    const { ctl, repos, adapter } = makeApp();
+    const s = await ctl.newSession(NOW);
+    await ctl.switchAgent("mock-a");
+    await ctl.send("first");
+    const a = adapter("mock-a");
+    a.script = { failWith: "boom" };
+    await ctl.send("second");
+    expect(repos.native.get(s.id, "mock-a")?.nativeSessionId).toBe(a.created[0]!);
+    a.script = { deltas: ["ok"] };
+    await ctl.send("third");
+    expect(a.created.length).toBe(1);
+    expect(a.resumed).toEqual([]);
+  });
+
+  test("a dead agent process: the cached session is resumed, not reused", async () => {
+    const { ctl, adapter } = makeApp();
+    await ctl.newSession(NOW);
+    await ctl.switchAgent("mock-a");
+    await ctl.send("first");
+    const a = adapter("mock-a");
+    a.alive = false;
+    await ctl.send("second");
+    expect(a.resumed).toEqual([a.created[0]!]);
+    expect(a.created.length).toBe(1);
+    expect(a.received[1]!.handoffContext).toBeUndefined();
+  });
+
+  test("a dead agent process whose resume fails falls back to a new session with a notice", async () => {
+    const { ctl, adapter } = makeApp({ mocks: { "mock-a": { resumeFails: true } } });
+    await ctl.newSession(NOW);
+    await ctl.switchAgent("mock-a");
+    await ctl.send("first");
+    const a = adapter("mock-a");
+    a.alive = false;
+    await ctl.send("second");
+    expect(a.created.length).toBe(2);
+    expect(a.received[1]!.handoffContext).toContain("first");
+    expect(ctl.getState().messages.some((m) => m.role === "system" && m.content.includes("Could not resume"))).toBe(true);
+  });
+
   test("native mapping persisted and reused on resume", async () => {
     const dbPath = tempDbPath();
     const one = makeApp({ dbPath });
@@ -578,5 +643,23 @@ describe("secret redaction", () => {
     const h = adapter("mock-b").received[0]!.handoffContext!;
     expect(h).not.toContain("sk-ant-abcdefghijklmnop12345");
     expect(h).toContain("[REDACTED]");
+  });
+});
+
+describe("handoff slash-command escaping", () => {
+  const msg = (seq: number, role: string, content: string) => ({ id: `m${seq}`, seq, role, content, status: "complete", instanceId: null, metaJson: null }) as never;
+  const inst = { id: "b", driverId: "mock", displayName: "B" } as never;
+
+  test("slash commands in transcript text are escaped; paths, cwd and the user prompt are not", () => {
+    const out = new HandoffService().build({
+      messages: [msg(1, "user", "/clear"), msg(2, "assistant", "run /compact now, or see /usr/bin/env")],
+      toInstance: inst, cwd: "/work/clear", gitSummary: "/clear in git",
+    })!.content;
+    expect(out).toContain("Task (first user request):\n/\u2060clear");
+    expect(out).toContain("- User: /\u2060clear");
+    expect(out).toContain("run /\u2060compact now");
+    expect(out).toContain("/usr/bin/env");
+    expect(out).toContain("Working directory: /work/clear");
+    expect(out).toContain("/clear in git");
   });
 });

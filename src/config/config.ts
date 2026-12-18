@@ -5,10 +5,14 @@ import type { InstanceRepo, PrefsRepo } from "../storage/repositories.ts";
 const BUILTIN_DRIVERS: { id: DriverId; displayName: string }[] = [
   { id: "claude", displayName: "Claude Code" },
   { id: "codex", displayName: "Codex" },
-  { id: "cursor", displayName: "Cursor" },
-  { id: "grok", displayName: "Grok" },
+  { id: "cursor", displayName: "Grok Build (Cursor)" },
+  { id: "grok", displayName: "Grok Build (xAI CLI)" },
   { id: "opencode", displayName: "OpenCode" },
+  { id: "antigravity", displayName: "Antigravity" },
 ];
+
+/** Old default names of built-in instances (renamed 2026-11-30). A stored name is updated only if it equals one of these. */
+const OLD_DEFAULT_NAMES: Record<string, string> = { cursor: "Cursor", grok: "Grok" };
 
 const LEGACY_CLAUDE_SUBSCRIPTION = "claude_subscription";
 const CLAUDE_CODE_LOGIN = "claude_code_login";
@@ -52,7 +56,12 @@ export class ConfigService {
     }
     for (const row of this.instanceRepo.list()) {
       const base = this.instances.get(row.id);
-      this.instances.set(row.id, migrateInstance({ ...base, ...row }));
+      const merged = { ...base, ...row };
+      // A stored cursor instance with no method used to mean cursor_login (now opt-in). Keep that meaning
+      // instead of silently taking the new default (the API key): billing must not change by itself.
+      if (row.driverId === "cursor" && !row.authMethodId) merged.authMethodId = "cursor_login";
+      if (base && row.displayName === OLD_DEFAULT_NAMES[row.id]) merged.displayName = base.displayName;
+      this.instances.set(row.id, migrateInstance(merged));
     }
   }
 

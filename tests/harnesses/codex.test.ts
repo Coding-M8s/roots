@@ -35,6 +35,8 @@ function server(opts: { account?: any; onTurn?: (srv: FakeCodex, msg: any) => vo
         return { account, userId: null, requiresOpenaiAuth: !account };
       case "thread/start":
         return { thread: { id: "th1" }, model: "gpt-x" };
+      case "thread/resume":
+        return { thread: { id: msg.params.threadId }, model: "gpt-x" };
       case "turn/start":
         queueMicrotask(() => opts.onTurn?.(srv, msg));
         return { turn: { id: "tu1", status: "inProgress", items: [] } };
@@ -142,6 +144,58 @@ describe("codex adapter", () => {
     const ts = srv.received.find((m) => m.method === "thread/start");
     expect(ts.params).toMatchObject({ cwd: "/work", approvalPolicy: "on-request", sandbox: "workspace-write" });
     expect(JSON.stringify(ts.params)).not.toMatch(/never|danger/);
+  });
+
+  test("every approval-bearing request pins approvalsReviewer to the Roots user", async () => {
+    const done = (s: FakeCodex) => {
+      s.send({ method: "turn/started", params: { threadId: "th1", turn: { id: "tu1" } } });
+      s.send({ method: "turn/completed", params: { threadId: "th1", turn: { id: "tu1", status: "completed" } } });
+    };
+    const srv = server({ onTurn: done });
+    const ad = await adapter(srv);
+    const s = await ad.createSession({ rootsSessionId: "rs", cwd: "/work" });
+    await ad.resumeSession("th1", { rootsSessionId: "rs", cwd: "/work" });
+    await collect(ad.execute(s, { turnId: "T", prompt: "x" }, new AbortController().signal));
+    for (const method of ["thread/start", "thread/resume", "turn/start"]) {
+      expect(srv.received.find((m) => m.method === method)?.params.approvalsReviewer).toBe("user");
+    }
+
+    // SIWC re-resume inside execute (thread unknown to the running server).
+    const srv2 = server({ onTurn: done });
+    const { siwc } = (() => {
+      const m = new Map<string, string>([[SIWC_SECRETS.access, "A"], [SIWC_SECRETS.refresh, "R"], [SIWC_SECRETS.expiresAt, String(Date.now() + 3600_000)], [SIWC_SECRETS.scopes, SIWC.scope]]);
+      const prefs = new Map<string, unknown>([[PREF_CLIENT_ID, "oaiapp_x"]]);
+      return { siwc: new SiwcAuth({ secrets: { get: async (n) => m.get(n), set: async (n, v) => void m.set(n, v), delete: async (n) => m.delete(n) }, prefs: { get: <T,>(k: string) => prefs.get(k) as T | undefined, set: (k: string, v: unknown) => void prefs.set(k, v) }, env: {} }) };
+    })();
+    const ad2 = new CodexAdapter({ instance: { ...base, authMethodId: "chatgpt_siwc" }, ctx: memCtx({}, await tmp()), siwc, transportFactory: () => srv2.transport });
+    await collect(ad2.execute(sess, { turnId: "T", prompt: "x" }, new AbortController().signal));
+    expect(srv2.received.find((m) => m.method === "thread/resume")?.params.approvalsReviewer).toBe("user");
+    expect(srv2.received.find((m) => m.method === "turn/start")?.params.approvalsReviewer).toBe("user");
+  });
+
+  test("isSessionLive is false after the app-server exits; the next turn needs a thread/resume first", async () => {
+    const done = (s: FakeCodex) => {
+      s.send({ method: "turn/started", params: { threadId: "th1", turn: { id: "tu1" } } });
+      s.send({ method: "turn/completed", params: { threadId: "th1", turn: { id: "tu1", status: "completed" } } });
+    };
+    const first = server({ onTurn: done });
+    const second = server({ onTurn: done });
+    const servers = [first, second];
+    const ad = new CodexAdapter({ instance: base, ctx: memCtx({ OPENAI_API_KEY: "sk-test" }, await tmp()), transportFactory: () => servers.shift()!.transport });
+    const s = await ad.createSession({ rootsSessionId: "rs", cwd: "/work" });
+    expect(ad.isSessionLive(s)).toBe(true);
+    first.transport.kill();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ad.isSessionLive(s)).toBe(false);
+
+    // Controller path: resume on the new process, then run the turn.
+    const resumed = await ad.resumeSession(s.nativeSessionId, { rootsSessionId: "rs", cwd: "/work" });
+    expect(ad.isSessionLive(resumed)).toBe(true);
+    await collect(ad.execute(resumed, { turnId: "T", prompt: "x" }, new AbortController().signal));
+    const methods = second.received.map((m) => m.method);
+    expect(methods.indexOf("thread/resume")).toBeGreaterThan(-1);
+    expect(methods.indexOf("thread/resume")).toBeLessThan(methods.indexOf("turn/start"));
+    expect(methods.filter((m) => m === "thread/resume")).toHaveLength(1);
   });
 
   test("approval request -> permission.requested -> response with correct id and decision", async () => {

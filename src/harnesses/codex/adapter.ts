@@ -59,6 +59,8 @@ const LOCAL_KINDS = new Set(["local", "ollama", "lmstudio", "llamacpp", "llama.c
 const PROVIDER_ID = "roots";
 const APPROVAL_POLICY = "on-request" as const;
 const SANDBOX = "workspace-write" as const;
+/** Approvals go to the Roots user, never to a reviewer set in the user's Codex config (e.g. auto_review). */
+const APPROVALS_REVIEWER = "user" as const;
 
 export function isLocalProvider(instance: AgentInstanceConfig): boolean {
   return LOCAL_KINDS.has((instance.provider?.kind ?? "").toLowerCase());
@@ -493,6 +495,7 @@ export class CodexAdapter implements AgentAdapter {
       onNotification: (m, p) => this.onNotification(m, p),
       onRequest: (id, m, p) => this.onServerRequest(peer, id, m, p),
       onExit: (msg) => {
+        if (this.peer === peer) this.liveThreads.clear();
         for (const t of this.turns.values()) this.finishTurn(t, { kind: "error", message: msg, recoverable: false });
       },
     };
@@ -570,6 +573,7 @@ export class CodexAdapter implements AgentAdapter {
       cwd: options.cwd,
       model: options.modelId ?? this.o.instance.provider?.model ?? undefined,
       approvalPolicy: APPROVAL_POLICY,
+      approvalsReviewer: APPROVALS_REVIEWER,
       sandbox: SANDBOX,
     };
   }
@@ -596,6 +600,10 @@ export class CodexAdapter implements AgentAdapter {
       cwd: options.cwd,
       modelId: options.modelId ?? model,
     };
+  }
+
+  isSessionLive(session: AgentSession): boolean {
+    return !!this.peer && !this.peer.isClosed && this.liveThreads.has(session.nativeSessionId);
   }
 
   async setModel(session: AgentSession, modelId: string): Promise<void> {
@@ -725,7 +733,7 @@ export class CodexAdapter implements AgentAdapter {
 
     if (this.expectation(gate.method) === "siwc" && !this.liveThreads.has(session.nativeSessionId)) {
       try {
-        await peer.request("thread/resume", { threadId: session.nativeSessionId, cwd: session.cwd, approvalPolicy: APPROVAL_POLICY, sandbox: SANDBOX, excludeTurns: true });
+        await peer.request("thread/resume", { threadId: session.nativeSessionId, cwd: session.cwd, approvalPolicy: APPROVAL_POLICY, approvalsReviewer: APPROVALS_REVIEWER, sandbox: SANDBOX, excludeTurns: true });
         this.liveThreads.add(session.nativeSessionId);
       } catch (e) {
         yield wrap({ type: "execution.error", message: `Could not resume the thread after renewing the ChatGPT token: ${errMsg(e)}`, recoverable: true });
@@ -762,6 +770,7 @@ export class CodexAdapter implements AgentAdapter {
         threadId: state.threadId,
         input: [{ type: "text", text, text_elements: [] }],
         model: session.modelId ?? undefined,
+        approvalsReviewer: APPROVALS_REVIEWER,
       })
       .then(
         (res: any) => {
@@ -804,6 +813,7 @@ export class CodexAdapter implements AgentAdapter {
   async dispose(): Promise<void> {
     this.peer?.dispose();
     this.peer = null;
+    this.liveThreads.clear();
     // Roots-owned home only (the chatgpt mode uses the user's own home: never touched).
     if (this.expectationOfInstance() !== "chatgpt") await rm(join(this.home(), "auth.json"), { force: true }).catch(() => {});
   }

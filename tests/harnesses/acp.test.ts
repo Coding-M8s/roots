@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { AcpAdapter } from "../../src/harnesses/acp/adapter.ts";
-import { checkAuthAllowed } from "../../src/core/compliance.ts";
-import { cursorApiKeyMismatch } from "../../src/harnesses/cursor/index.ts";
+import { AUTH_METHODS, checkAuthAllowed, defaultAuthMethodId } from "../../src/core/compliance.ts";
+import { createCursorAdapter, cursorApiKeyMismatch, cursorDriver } from "../../src/harnesses/cursor/index.ts";
+import { createGrokAdapter, grokDriver } from "../../src/harnesses/grok/index.ts";
 import { mapPermissionOptions, mapToolKind, UpdateMapper, extractModels } from "../../src/harnesses/acp/client.ts";
 import type { AgentInstanceConfig } from "../../src/core/types.ts";
 import { collect, fakeAcpAgent, memCtx } from "./helpers.ts";
+import { fakeAuthAgent } from "./authFake.ts";
 
-const inst: AgentInstanceConfig = { id: "cur", driverId: "cursor", displayName: "Cursor", authMethodId: "cursor_login", executable: "/bin/sh" };
+const inst: AgentInstanceConfig = { id: "cur", driverId: "cursor", displayName: "Cursor", authMethodId: "cursor_login", optedInAuthMethods: ["cursor_login"], executable: "/bin/sh" };
 
 function adapterFor(fake: ReturnType<typeof fakeAcpAgent>, instance = inst) {
   return new AcpAdapter({
@@ -402,5 +404,156 @@ describe("ACP hardening", () => {
     expect(fake.received.some((r) => r.method === "session/new")).toBe(false);
     const st = await mk(fakeAcpAgent(() => {}), { verifyAuth: async () => "ambiguous" }, i).getAuthStatus();
     expect(st).toMatchObject({ ready: false, detail: "ambiguous" });
+  });
+});
+
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const newOpts = { rootsSessionId: "rs", cwd: "/tmp" };
+
+describe("ACP isSessionLive", () => {
+  test("true only for ids this live process created or loaded; false after exit or dispose", async () => {
+    const fake = fakeAcpAgent(() => {}, { loadSession: true });
+    const ad = adapterFor(fake);
+    expect(ad.isSessionLive(session)).toBe(false); // nothing connected yet
+    const s = await ad.createSession(newOpts);
+    expect(ad.isSessionLive(s)).toBe(true);
+    expect(ad.isSessionLive({ ...s, nativeSessionId: "other" })).toBe(false);
+    const loaded = await ad.resumeSession!("sess-9", newOpts);
+    expect(ad.isSessionLive(loaded)).toBe(true);
+    fake.exit(2);
+    await tick();
+    expect(ad.isSessionLive(s)).toBe(false);
+    expect(ad.isSessionLive(loaded)).toBe(false);
+  });
+
+  test("false after dispose", async () => {
+    const ad = adapterFor(fakeAcpAgent(() => {}));
+    const s = await ad.createSession(newOpts);
+    expect(ad.isSessionLive(s)).toBe(true);
+    await ad.dispose();
+    expect(ad.isSessionLive(s)).toBe(false);
+  });
+});
+
+describe("ACP authenticate options", () => {
+  const mkAuth = (advertised: string[], acpAuthMethodId: ConstructorParameters<typeof AcpAdapter>[0]["acpAuthMethodId"]) => {
+    const fake = fakeAuthAgent(advertised);
+    const ad = new AcpAdapter({
+      driverId: "cursor", instance: inst, ctx: memCtx(), executables: ["/bin/sh"],
+      command: (exe) => ({ command: exe, args: [] }), buildEnv: () => ({}), acpAuthMethodId, transportFactory: () => fake.transport,
+    });
+    return { fake, ad };
+  };
+
+  test("a plain id is called only when advertised (today's default)", async () => {
+    const a = mkAuth(["w"], () => "w");
+    await a.ad.createSession(newOpts);
+    expect(a.fake.auth).toEqual([{ methodId: "w" }]);
+    const b = mkAuth(["other"], () => "w");
+    await b.ad.createSession(newOpts);
+    expect(b.fake.auth).toEqual([]);
+  });
+
+  test('ifMissing "force" calls authenticate anyway and passes _meta', async () => {
+    const a = mkAuth([], () => ({ methodId: "w", ifMissing: "force", meta: { headless: true } }));
+    await a.ad.createSession(newOpts);
+    expect(a.fake.auth).toEqual([{ methodId: "w", _meta: { headless: true } }]);
+  });
+
+  test("ifMissing {fail} refuses with the driver's message and kills the child", async () => {
+    const a = mkAuth(["x"], () => ({ methodId: "w", ifMissing: { fail: "Not signed in. Run `tool login`." } }));
+    await expect(a.ad.createSession(newOpts)).rejects.toThrow("Not signed in. Run `tool login`.");
+    expect(a.fake.auth).toEqual([]);
+    expect(a.fake.killed()).toBe(true);
+  });
+});
+
+describe("Grok driver (grok 1.0.116)", () => {
+  const keyInst: AgentInstanceConfig = { id: "grok", driverId: "grok", displayName: "G", authMethodId: "xai_api_key", executable: "/bin/sh" };
+  const loginInst: AgentInstanceConfig = { id: "grok", driverId: "grok", displayName: "G", authMethodId: "grok_login", optedInAuthMethods: ["grok_login"], executable: "/bin/sh" };
+  const ctx = (secrets: Record<string, string> = { XAI_API_KEY: "xai-test" }) => memCtx(secrets, "/tmp/claude-1000/s/173805659935/scratchpad/roots-data");
+  const mk = (instance: AgentInstanceConfig, advertised: string[], deps = {}, secrets?: Record<string, string>) => {
+    const fake = fakeAuthAgent(advertised);
+    let env: Record<string, string | undefined> = {};
+    const ad = createGrokAdapter(instance, ctx(secrets), { transportFactory: (spec) => ((env = spec.env), fake.transport) }, deps);
+    return { fake, ad, env: () => env };
+  };
+
+  test("xai_api_key: authenticates xai.api_key headless when advertised, never grok.com", async () => {
+    const t = mk(keyInst, ["grok.com", "xai.api_key"]);
+    await t.ad.createSession(newOpts);
+    expect(t.fake.auth).toEqual([{ methodId: "xai.api_key", _meta: { headless: true } }]);
+  });
+
+  test("xai_api_key: nothing advertised -> no authenticate; grok.com alone is never used", async () => {
+    const t = mk(keyInst, ["grok.com"]);
+    await t.ad.createSession(newOpts);
+    expect(t.fake.auth).toEqual([]);
+  });
+
+  test("grok_login: authenticates cached_token headless", async () => {
+    const t = mk(loginInst, ["grok.com", "cached_token"]);
+    await t.ad.createSession(newOpts);
+    expect(t.fake.auth).toEqual([{ methodId: "cached_token", _meta: { headless: true } }]);
+  });
+
+  test("grok_login: cached_token not advertised fails with the sign-in message, no browser login", async () => {
+    const t = mk(loginInst, ["grok.com"]);
+    await expect(t.ad.createSession(newOpts)).rejects.toThrow("Grok is not signed in. Run `grok login` in your terminal.");
+    expect(t.fake.auth).toEqual([]);
+  });
+
+  test("grok_login loginCheck: `grok models` saying not authenticated means not ready", async () => {
+    const t = mk(loginInst, [], { runModels: async () => "Error: not authenticated. Please sign in." });
+    expect(await t.ad.getAuthStatus()).toMatchObject({ ready: false, detail: "Grok is not signed in. Run `grok login` in your terminal." });
+    const ok = mk(loginInst, [], { runModels: async () => "grok-4 - Grok 4\n" });
+    expect((await ok.ad.getAuthStatus()).ready).toBe(true);
+  });
+
+  test("xai_api_key mode turns off Claude and Cursor config loading; login mode does not", async () => {
+    const names = ["CLAUDE", "CURSOR"].flatMap((p) => ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS"].map((k) => `GROK_${p}_${k}_ENABLED`));
+    expect(names).toHaveLength(10);
+    const t = mk(keyInst, []);
+    await t.ad.createSession(newOpts);
+    for (const n of names) expect(t.env()[n]).toBe("0");
+    expect(t.env().XAI_API_KEY).toBe("xai-test");
+    const l = mk(loginInst, ["cached_token"]);
+    await l.ad.createSession(newOpts);
+    for (const n of names) expect(n in l.env()).toBe(false);
+  });
+
+  test("display name", () => {
+    expect(grokDriver.displayName).toBe("Grok Build (xAI CLI)");
+  });
+});
+
+describe("Cursor after the Grok Build rename", () => {
+  test("cursor_login is unclear and opt-in; cursor_api_key is the default", () => {
+    expect(AUTH_METHODS.cursor.find((m) => m.id === "cursor_login")!.compliance).toBe("unclear");
+    expect(AUTH_METHODS.cursor.find((m) => m.id === "cursor_api_key")!.compliance).toBe("permitted");
+    expect(defaultAuthMethodId("cursor")).toBe("cursor_api_key");
+    expect(cursorDriver.defaultAuthMethodId).toBe("cursor_api_key");
+    expect(cursorDriver.displayName).toBe("Grok Build (Cursor)");
+    expect(cursorDriver.id).toBe("cursor");
+  });
+
+  test("cursor_login not opted in: reason names both commands", () => {
+    const g = checkAuthAllowed({ id: "cursor", driverId: "cursor", displayName: "C", authMethodId: "cursor_login" });
+    expect(g.allowed).toBe(false);
+    const reason = (g as any).reason as string;
+    expect(reason).toContain("`roots auth use cursor cursor_login --confirm-billing-change`");
+    expect(reason).toContain("`roots auth optin cursor cursor_login`");
+    expect(reason.indexOf("auth use")).toBeLessThan(reason.indexOf("auth optin"));
+  });
+
+  test("missing CURSOR_API_KEY: status and connect error name both commands; key never printed", async () => {
+    const i: AgentInstanceConfig = { id: "cursor", driverId: "cursor", displayName: "C", authMethodId: "cursor_api_key", executable: "/bin/sh" };
+    const ad = createCursorAdapter(i, memCtx());
+    const st = await ad.getAuthStatus();
+    expect(st.ready).toBe(false);
+    expect(st.detail).toContain("CURSOR_API_KEY");
+    expect(st.detail).toContain("`roots auth use cursor cursor_login --confirm-billing-change`");
+    expect(st.detail).toContain("`roots auth optin cursor cursor_login`");
+    await expect(ad.createSession(newOpts)).rejects.toThrow("`roots auth optin cursor cursor_login`");
   });
 });

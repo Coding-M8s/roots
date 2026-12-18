@@ -69,6 +69,48 @@ describe("claude adapter", () => {
     expect((evs.find((e) => e.type === "session.started") as any).resumed).toBe(true);
   });
 
+  describe("saved session no longer exists", () => {
+    const GONE = "No conversation found with session ID: sess-1";
+    const MSG = "This Claude session no longer exists. Send your message again to continue in a new session with this conversation's history.";
+    const resumedSession = () => ({ ...session(), nativeSessionId: "sess-1" });
+    const last = (evs: AgentEvent[]) => evs.at(-1) as any;
+
+    test("result message with errors on a resumed turn sets sessionGone", async () => {
+      const a = adapter(fakeQuery(async function* () { yield { type: "result", subtype: "error_during_execution", usage: {}, errors: [GONE] }; }));
+      const evs = await collect(a.execute(resumedSession(), req, new AbortController().signal));
+      expect(last(evs)).toMatchObject({ type: "execution.error", message: MSG, sessionGone: true });
+    });
+
+    test("thrown error with the text only on stderr sets sessionGone and never leaks stderr", async () => {
+      const a = adapter(fakeQuery(async function* ({ options }) { options.stderr(`${GONE}\n`); throw new Error("Claude Code process exited with code 1"); }));
+      const evs = await collect(a.execute(resumedSession(), req, new AbortController().signal));
+      expect(last(evs)).toMatchObject({ type: "execution.error", message: MSG, sessionGone: true });
+      expect(JSON.stringify(evs)).not.toContain("No conversation found");
+    });
+
+    test("stderr tail is bounded", async () => {
+      const a = adapter(fakeQuery(async function* ({ options }) { options.stderr(`${GONE}\n`); options.stderr("x".repeat(5000)); throw new Error("exit 1"); }));
+      const evs = await collect(a.execute(resumedSession(), req, new AbortController().signal));
+      expect(last(evs).sessionGone).toBeUndefined();
+    });
+
+    test("unrelated error on a resumed session does not set the flag", async () => {
+      const a = adapter(fakeQuery(async function* ({ options }) { options.stderr("some other noise\n"); yield { type: "result", subtype: "error_during_execution", usage: {}, errors: ["kaboom"] }; }));
+      const evs = await collect(a.execute(resumedSession(), req, new AbortController().signal));
+      expect(last(evs)).toMatchObject({ type: "execution.error", message: "kaboom" });
+      expect(last(evs).sessionGone).toBeUndefined();
+      const b = adapter(fakeQuery(async function* () { throw new Error("spawn failed"); }));
+      const evs2 = await collect(b.execute(resumedSession(), req, new AbortController().signal));
+      expect(last(evs2).sessionGone).toBeUndefined();
+    });
+
+    test("the same text on a turn that is not a resume does not set the flag", async () => {
+      const a = adapter(fakeQuery(async function* () { yield { type: "result", subtype: "error_during_execution", usage: {}, errors: [GONE] }; }));
+      const evs = await collect(a.execute(session(), req, new AbortController().signal));
+      expect(last(evs).sessionGone).toBeUndefined();
+    });
+  });
+
   test("error result -> execution.error", async () => {
     const a = adapter(fakeQuery(async function* () { yield init(); yield { type: "result", subtype: "error_max_turns", usage: {}, errors: ["too many"] }; }));
     const evs = await collect(a.execute(session(), req, new AbortController().signal));

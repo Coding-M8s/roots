@@ -1,5 +1,6 @@
 import type { DriverDefinition } from "../core/types.ts";
 import { genericAcpDriver } from "./acp/generic.ts";
+import { antigravityDriver } from "./antigravity/index.ts";
 import { claudeDriver } from "./claude/index.ts";
 import { codexDriver } from "./codex/index.ts";
 import { cursorDriver } from "./cursor/index.ts";
@@ -15,5 +16,6 @@ export const allDrivers: DriverDefinition[] = [
   cursorDriver,
   grokDriver,
   opencodeDriver,
+  antigravityDriver,
   genericAcpDriver,
 ];

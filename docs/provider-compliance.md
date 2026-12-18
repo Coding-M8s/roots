@@ -5,7 +5,13 @@ provider, which authentication methods Roots enables, the evidence behind each d
 the known risks. The enforcement code is `src/core/compliance.ts`. If a provider changes its
 terms, update both files together.
 
-**Last verified: 2026-11-24.** Quotes were taken from official documentation on that date.
+**Last verified: 2026-11-24 for Claude Code, OpenAI Codex and OpenCode; 2026-12-18 for Grok Build (Cursor), Grok Build (xAI CLI) and Antigravity.** Quotes were taken from official documentation on those dates, except where a section gives its own date.
+
+**Update, 2026-12-18.**
+- Cursor was renamed Grok Build on 2026-11-30. `cursor_login` moved from permitted to unclear (opt-in). `cursor_api_key` is now the default Cursor method.
+- Grok Build (xAI CLI): Roots never uses the `grok.com` ACP auth method. API-key mode switches off Grok's loading of Claude and Cursor config.
+- New driver `antigravity` (`agy acp`). It is live-unverified: `agy` is not installed on the development machine.
+- Codex: Roots sends `approvalsReviewer: "user"`, so approvals always come to the user.
 
 Roots does not guarantee that a provider will never restrict an account. It reduces risk by
 using documented integrations only and by keeping unclear methods off by default.
@@ -32,8 +38,9 @@ Roots never:
 |---|---|---|---|---|
 | Claude Code | Claude Agent SDK (spawns the official `claude` binary) | Claude Code login (`claude_code_login`): **unclear, off by default, opt-in** | Anthropic API key: permitted (default, recommended) | see README compatibility matrix |
 | OpenAI Codex | Codex App Server (`codex app-server`, JSON-RPC) | ChatGPT plan via the Codex CLI login: **unclear, off by default**; via SIWC (`chatgpt_siwc`): **permitted, needs a client ID, live-unverified** | OpenAI API key or custom `model_providers`: permitted | see README |
-| Cursor Agent | ACP (`cursor-agent acp`) | Cursor login (`cursor_login`): permitted | Cursor API key: permitted (billed by Cursor) | see README |
-| Grok Build | ACP (`grok agent stdio`) | `grok login` subscription: **unclear, off by default** | `XAI_API_KEY`: permitted | see README |
+| Grok Build (Cursor) | ACP (`cursor-agent acp`) | Cursor login (`cursor_login`): **unclear, off by default, opt-in** | Cursor API key (`cursor_api_key`): permitted, default (billed by Cursor) | see README |
+| Grok Build (xAI CLI) | ACP (`grok agent stdio`) | `grok login` subscription: **unclear, off by default** | `XAI_API_KEY`: permitted | see README |
+| Antigravity | ACP (`agy acp`), **live-unverified** | Antigravity sign-in (`antigravity_login`): **unclear, off by default, opt-in** | Gemini API key (`gemini_api_key`): permitted, default | see README |
 | OpenCode | ACP (`opencode acp`) | Anthropic OAuth: **restricted, always refused**. Other OAuth logins (ChatGPT plan, Copilot, ...): **unclear, off by default** | API-key, local and OpenCode free/zen models: permitted | see README |
 | Generic ACP | ACP | agent-specific: **unclear, off by default**. Claude wrappers: **restricted** | agent-specific | see README |
 
@@ -65,6 +72,7 @@ Roots never:
 ## OpenAI Codex
 
 - **Integration:** Codex App Server (`codex app-server`), the documented protocol for embedding Codex in other products.
+- **Approvals.** Roots sends `approvalsReviewer: "user"`, so every approval request comes to the user and none is decided by a reviewer agent.
 - **API key: permitted.** https://learn.chatgpt.com/docs/auth (formerly developers.openai.com/codex/auth): "Sign in with an API key for usage-based access". API-key instances run with a Roots-owned `CODEX_HOME` (`<data dir>/codex-home/<instance>`, mode 0700). Roots never reads or touches the user's `~/.codex/auth.json`.
 - **Where the API key lives.** Roots does not call `account/login/start` for API-key instances, because that writes the key to `auth.json` in plaintext. Instead it starts `codex app-server` with `-c model_provider="roots"` and a `model_providers.roots` entry (`base_url` `https://api.openai.com/v1`, `wire_api` `responses`, `env_key` `OPENAI_API_KEY`) and puts the key only in the child's environment. We checked with Codex 0.171 that this authenticates without a login and writes no `auth.json`. The key therefore exists only in the OS credential store (or your environment) and in the Codex process environment (readable by your own user through `/proc/<pid>/environ`). If an `auth.json` exists in the Roots-owned home (from an older Roots version), it is deleted at start and on dispose. Not live-verified with a real key: model listing against this provider.
 - **Config isolation.** Roots does not symlink your `config.toml`. It writes a filtered copy (file mode 0600) into the Roots-owned home. The copy keeps `mcp_servers` tables and a few harmless top-level keys. It drops `model`, `model_provider`, `model_providers`, `profiles`, `projects` and anything auth-related. It also pins `model_provider` with `-c`. Codex therefore cannot write back to your real config, and your config cannot re-route billing. The copy may contain MCP `env` values from your config, so treat the data directory as sensitive.
@@ -88,21 +96,41 @@ Roots never:
   - Errors (`subscription_sharing_*`, 401/403/429/503): "ChatGPT plan errors stop inference. OpenAI doesn't switch the request to another billing path"; Roots surfaces them and does not retry or switch method.
   - Not verified live: the whole flow needs an OpenAI-issued client ID; unit tests use mocked fetch only. Request one at https://developers.openai.com/siwc/request-client-id (interest form: https://openai.com/form/sign-in-with-chatgpt-interest/). Whether Codex 0.171+ accepts these overrides with a real token is unchecked.
 
-## Cursor
+## Grok Build (Cursor)
 
-- **Integration:** ACP, `cursor-agent acp` (also `agent acp`).
-- **Cursor login: permitted.** https://cursor.com/docs/cli/acp: "ACP is intended for building custom clients and integrations." "Cursor CLI advertises `cursor_login` as the ACP auth method." "Build or use third-party integrations for your preferred development environment." The user signs in with `cursor-agent login`. Roots never sees the token.
-- **Cursor API key: permitted.** `--api-key` / `CURSOR_API_KEY`, passed through the environment. Billed by Cursor.
+- **Integration:** ACP, `cursor-agent acp` (also `agent acp`). Driver id `cursor`. Display name "Grok Build (Cursor)". Cursor was renamed Grok Build on 2026-11-30 (https://grok.com/news/cursor-is-now-grok-build).
+- **Cursor API key: permitted, and the default.** `--api-key` / `CURSOR_API_KEY`, passed through the environment. Billed by Cursor. Evidence, read 2026-12-18 at https://docs.grok.com/build/agents-window/security/api-keys: "Lets the legacy CLI (`cursor-agent`) and the SDK sign in as you with the key, with the same access as a CLI login."
+- **Cursor login (`cursor_login`): unclear. Off by default, opt-in only.** Changed on 2026-12-18. https://cursor.com/docs/cli/acp now redirects (308) to https://docs.grok.com/build/cli/headless-scripting#acp, and the quotes that allowed this method are gone ("ACP is intended for building custom clients and integrations", "Cursor CLI advertises `cursor_login` as the ACP auth method", "Build or use third-party integrations for your preferred development environment"). With no official statement left, Roots treats the login as unclear. The user signs in with `cursor-agent login`. Roots never sees the token.
+- **How to turn the login on.** Run `roots auth use cursor cursor_login --confirm-billing-change`, then `roots auth optin cursor cursor_login`. When Cursor is not ready because `CURSOR_API_KEY` is missing, or because `cursor_login` is not opted in, the message shows these two commands.
+- **Billing change.** The default method is now `cursor_api_key`. An existing setup that used the old default therefore stops with `CURSOR_API_KEY not set` and shows how to turn the login back on. It bills the API key only if `CURSOR_API_KEY` is already in the keychain or environment, and Roots still refuses that key while a Cursor login is stored. A stored instance without a method keeps the meaning `cursor_login`. That method, and a stored `cursor_login`, need the opt-in.
+- **Names.** The ids `cursor` and `grok` did not change. A stored instance name is updated only if it equals the old default ("Cursor" or "Grok"). A custom name is kept.
 - **Provider BYOK** (your own OpenAI or Anthropic keys): not available through the Cursor CLI. This is a known limitation.
-- **Not verified:** Cursor's general terms of service. The permission above rests only on the ACP product documentation (https://cursor.com/docs/cli/acp). We did not find, and did not verify, a statement about driving the Cursor subscription from a third-party client beyond that page. Normal Cursor plan limits apply. Treat this as lower assurance than the Claude and Codex entries.
+- **Not verified:** Cursor's general terms of service, and any statement about driving the Cursor subscription from a third-party client. Normal plan limits apply. Treat this as lower assurance than the Claude and Codex entries.
 - **`cursor_api_key` never falls back to a stored login.** `cursor-agent status` and ACP `initialize` do not show which credential wins (a bogus key still reports the stored login, checked live). After connecting, Roots runs `cursor-agent status` with the same environment. If a stored login is present and the output does not say it is using an API key, Roots refuses to run and tells you to run `cursor-agent logout` or to switch to `cursor_login`.
 - **Cost of probing.** Roots does not create a throwaway ACP session to list models. It uses the `models` command or the model list of a real session.
 
-## Grok Build
+## Grok Build (xAI CLI)
 
-- **Integration:** ACP, `grok agent stdio`. https://docs.x.ai/build/cli/headless-scripting: "This runs Grok as an ACP agent over JSON-RPC on stdin/stdout." "Run `grok login` first, or set XAI_API_KEY."
-- **xAI API key: permitted.**
-- **Subscription (`grok login`): unclear. Off by default.** No official statement on third-party clients using subscription login. Direct xAI API billing and Grok subscription access are different things, and Roots keeps them separate.
+- **Integration:** ACP, `grok agent stdio`. Driver id `grok`. Display name "Grok Build (xAI CLI)". Checked with grok 1.0.116 against the official docs https://docs.grok.com/build/cli/headless-scripting: "Run `grok login` first, or set XAI_API_KEY."
+- **xAI API key: permitted.** Roots calls `authenticate("xai.api_key")` with `_meta {headless: true}` when Grok advertises it. If Grok does not advertise it, Roots continues without it, as before.
+- **Never `grok.com`.** Grok may advertise an ACP auth method with the id `grok.com`. It opens a browser login. Roots never calls it.
+- **Subscription (`grok login`): unclear. Off by default.** No official statement on third-party clients using subscription login. Direct xAI API billing and Grok subscription access are different things, and Roots keeps them separate. If the user opts in, Roots calls `authenticate("cached_token")` with `_meta {headless: true}`. If Grok does not advertise `cached_token`, Roots stops with "Grok is not signed in. Run `grok login` in your terminal." The readiness check runs `grok models`. Output that contains "not authenticated" means not ready.
+- **Isolation in API-key mode.** Roots runs Grok with an empty, Roots-owned `GROK_HOME` and a private leader socket. That is not enough: an empty `GROK_HOME` still loads MCP servers, hooks, rules, skills and agents from the user's Claude and Cursor config. Roots therefore sets the ten variables `GROK_{CLAUDE,CURSOR}_{SKILLS,RULES,AGENTS,MCPS,HOOKS}_ENABLED` to `0`, in this mode only. Evidence: https://docs.grok.com/build/features/mcp-servers.
+- **Residual risk.** Claude plugins (with their hooks and MCP servers) and `~/.agents` skills still load. We found no general switch to stop that. A user who needs full isolation should not install such plugins or skills on the same machine.
+
+## Antigravity
+
+**Live-unverified.** `agy` is not installed on the development machine (`/usr/bin/antigravity` is the IDE and is not used). All behaviour below is tested against fakes only.
+
+- **Integration:** ACP, `agy acp` plus the instance args (https://antigravity.google/docs/acp, which redirects to https://antigravity.google/docs/ide/extensions/acp). Driver id `antigravity`, executable `agy`. Roots does not pass `--gemini-dir`, `--app-data-dir` or `AGY_*` storage settings, because they are not on the official page.
+- **Terms** (https://antigravity.google/terms). Permitted: "running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface (e.g., via agent client protocol)". Prohibited: "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime".
+- **Gemini API key (`gemini_api_key`): permitted, and the default.** `GEMINI_API_KEY` goes in the child env only. Roots calls `authenticate("gemini-api-key")` even when `agy` does not advertise it. Limit: Roots cannot prove which credential `agy` uses when both a key and a stored Antigravity login exist. Roots strips the other variables below, but it cannot read `agy`'s choice.
+- **Antigravity sign-in (`antigravity_login`): unclear. Off by default, opt-in only.** Roots never calls `authenticate` in this mode, because that would open a browser login. `agy` reuses its own login. If `agy` answers with the ACP auth-required error (-32000), Roots shows "Antigravity is not signed in. Run `agy` or `agy acp --login` in your terminal."
+- **Why the login stays opt-in.** The terms allow wrapping the unmodified harness. A repository collaborator's reply of 2026-11-12 in https://github.com/google-antigravity/antigravity-cli/issues/1493 sets a limit for consumer Google sign-in. Allowed: any interactive ACP client "when a human user is directly driving the session". Not allowed: "using agy acp as a backend worker inside a third-party coding agent, autonomous agent harness, or background orchestrator". Normal Roots use, where you type each prompt, fits the allowed case. Scripted `roots run` may not. A follow-up question about text that a client adds to the prompt, such as a Roots handoff, has no answer. For these cases use the Gemini API key.
+- **Billing isolation.** In both modes Roots removes these inherited variables from the child env: `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_CLOUD_QUOTA_PROJECT`, `GOOGLE_GENAI_USE_VERTEXAI`, `GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`, `GEMINI_HOME`, `AGY_ACP_CCPA_PROJECT` and `AGY_ACP_ENABLE_OAUTH`. `GEMINI_API_KEY` is removed too, except in the key mode where it is the selected secret.
+- **Version gate.** Roots refuses `agy` below 1.5.1: "Roots needs Antigravity CLI 1.5.1 or later. Run `agy update`." It reads `agy --version` and the version in the ACP `initialize` reply (for example `1.5.22` or `agy_acp_server_1.5.22`). A version Roots cannot parse does not block.
+- **Questions.** Permission requests whose `toolCallId` starts with `interaction_` are questions from the agent. Roots shows them as normal permission requests, with the option names unchanged. Nothing is answered automatically.
+- **MCP servers:** configured in `~/.gemini/config/mcp_config.json`.
 
 ## OpenCode
 
@@ -140,3 +168,8 @@ Roots never:
 - [x] Generic ACP agents that wrap the Claude subscription are refused.
 - [x] Claude never loads project settings or `.mcp.json` unless `trustProjectMcp` is set.
 - [x] Codex API keys are not persisted to disk by Roots.
+- [x] Codex approvals always go to the user (`approvalsReviewer: "user"`).
+- [x] Cursor: `cursor_api_key` is the default. `cursor_login` is unclear and needs an opt-in. A stored instance with no method does not move to the API key silently.
+- [x] Grok: the `grok.com` ACP auth method is never called. API-key mode turns off Claude and Cursor config loading. The residual (Claude plugins, `~/.agents` skills) is documented.
+- [x] Antigravity: `gemini_api_key` is the default. `antigravity_login` is unclear and needs an opt-in. Both modes strip the Google and Gemini variables. The CLI version gate (1.5.1) is on.
+- [ ] Antigravity is verified against a real `agy`. Not done: `agy` is not installed here.

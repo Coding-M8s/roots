@@ -69,20 +69,21 @@ export const AUTH_METHODS: Record<DriverId, AuthMethodSpec[]> = {
   ],
   cursor: [
     {
-      id: "cursor_login",
-      label: "Cursor account (cursor_login via `agent login`)",
-      mode: "subscription",
-      compliance: "permitted",
-      evidence: `${DOC}#cursor — Cursor ACP docs: "ACP is intended for building custom clients and integrations"; advertises cursor_login`,
-    },
-    {
       id: "cursor_api_key",
       label: "Cursor API key (CURSOR_API_KEY)",
       mode: "api_key",
       compliance: "permitted",
       secretName: "CURSOR_API_KEY",
-      evidence: `${DOC}#cursor — Cursor ACP docs list --api-key / CURSOR_API_KEY`,
+      evidence: `${DOC}#grok-build-cursor — https://docs.grok.com/build/agents-window/security/api-keys: "Lets the legacy CLI (\`cursor-agent\`) and the SDK sign in as you with the key, with the same access as a CLI login."`,
       notes: "Billed by Cursor. Cursor does not accept third-party model provider keys via the CLI.",
+    },
+    {
+      id: "cursor_login",
+      label: "Cursor account (cursor_login via `agent login`, opt-in)",
+      mode: "subscription",
+      compliance: "unclear",
+      evidence: `${DOC}#grok-build-cursor — Cursor became Grok Build on 2026-11-30. The old ACP page (cursor.com/docs/cli/acp) now redirects to docs.grok.com/build/cli/headless-scripting#acp, and the quotes that allowed cursor_login are gone.`,
+      notes: "Off by default. Requires explicit opt-in.",
     },
   ],
   grok: [
@@ -92,15 +93,34 @@ export const AUTH_METHODS: Record<DriverId, AuthMethodSpec[]> = {
       mode: "api_key",
       compliance: "permitted",
       secretName: "XAI_API_KEY",
-      evidence: `${DOC}#grok-build — Grok Build headless docs: "Run grok login first, or set XAI_API_KEY"`,
+      evidence: `${DOC}#grok-build-xai-cli — Grok Build headless docs: "Run grok login first, or set XAI_API_KEY"`,
     },
     {
       id: "grok_login",
       label: "Grok/X subscription (grok login)",
       mode: "subscription",
       compliance: "unclear",
-      evidence: `${DOC}#grok-build — no official statement on third-party clients using subscription login`,
+      evidence: `${DOC}#grok-build-xai-cli — no official statement on third-party clients using subscription login`,
       notes: "Off by default. Requires explicit opt-in.",
+    },
+  ],
+  antigravity: [
+    {
+      id: "gemini_api_key",
+      label: "Gemini API key (GEMINI_API_KEY)",
+      mode: "api_key",
+      compliance: "permitted",
+      secretName: "GEMINI_API_KEY",
+      evidence: `${DOC}#antigravity — Antigravity terms (https://antigravity.google/terms): permitted is "running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface (e.g., via agent client protocol)". Live-unverified: agy is not installed here. Roots cannot prove which credential agy uses when both a key and a stored login exist.`,
+      notes: "Billed by Google through the Gemini API. The key goes to the child env only.",
+    },
+    {
+      id: "antigravity_login",
+      label: "Antigravity sign-in (your own `agy` login, opt-in)",
+      mode: "subscription",
+      compliance: "unclear",
+      evidence: `${DOC}#antigravity — the terms allow wrapping the unmodified harness through ACP but prohibit "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime". A repository collaborator's reply of 2026-11-12 (google-antigravity/antigravity-cli#1493) allows interactive clients where a human drives the session, but not autonomous or background use.`,
+      notes: "Off by default. Roots never authenticates for you: agy reuses its own login. Live-unverified.",
     },
   ],
   opencode: [
@@ -306,10 +326,15 @@ export function checkAuthAllowed(instance: AgentInstanceConfig): AuthGate {
     };
   }
   if (method.compliance === "unclear" && !(instance.optedInAuthMethods ?? []).includes(method.id)) {
+    // Cursor moved to the API key by default: say exactly how to turn the login back on.
+    const optin =
+      instance.driverId === "cursor" && method.id === "cursor_login"
+        ? `Turn it on with \`roots auth use ${instance.id} cursor_login --confirm-billing-change\` and then \`roots auth optin ${instance.id} cursor_login\`, only after reading ${DOC}.`
+        : `Opt in with \`roots auth optin ${instance.id} ${method.id}\` only after reading ${DOC}.`;
     return {
       allowed: false,
       method,
-      reason: `${method.label} is off by default: third-party use is not clearly permitted by the provider. Opt in with \`roots auth optin ${instance.id} ${method.id}\` only after reading ${DOC}.`,
+      reason: `${method.label} is off by default: third-party use is not clearly permitted by the provider. ${optin}`,
     };
   }
   return { allowed: true, method, mode: method.mode };

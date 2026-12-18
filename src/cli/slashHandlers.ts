@@ -28,6 +28,7 @@ const MCP_HINTS: Record<string, string> = {
   codex: "codex: ~/.codex/config.toml ([mcp_servers.*])",
   cursor: "cursor: ~/.cursor/mcp.json",
   opencode: "opencode: `opencode mcp`",
+  antigravity: "antigravity: ~/.gemini/config/mcp_config.json",
   grok: "grok: see the Grok CLI's own MCP/config docs",
 };
 

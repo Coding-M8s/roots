@@ -31,6 +31,20 @@ import { AsyncQueue, detectExecutable, findExecutable } from "../util.ts";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 10_000;
 
+/**
+ * How to authenticate over ACP. `ifMissing` is what happens when the wanted id is not advertised in
+ * `initialize`: "skip" (default), "force" (call authenticate anyway), or `{ fail }` (refuse with this message).
+ */
+export interface AcpAuthRequest {
+  methodId: string;
+  ifMissing?: "skip" | "force" | { fail: string };
+  /** Sent as `_meta` on the authenticate request. */
+  meta?: Record<string, unknown>;
+}
+
+/** JSON-RPC code the ACP SDK uses for "authentication required". */
+const ACP_AUTH_REQUIRED = -32000;
+
 export interface AcpAdapterConfig {
   driverId: DriverId;
   instance: AgentInstanceConfig;
@@ -48,7 +62,15 @@ export interface AcpAdapterConfig {
   /** Runs before spawn (e.g. create an isolated home dir). */
   prepare?(method: AuthMethodSpec): Promise<void>;
   /** ACP authenticate methodId to call right after initialize, if the agent advertises it. */
-  acpAuthMethodId?(method: AuthMethodSpec): string | undefined;
+  acpAuthMethodId?(method: AuthMethodSpec): string | AcpAuthRequest | undefined;
+  /** Extra text for the "secret not set" message (e.g. how to switch to another method). */
+  missingSecretHint?(method: AuthMethodSpec): string | undefined;
+  /** Runs before spawn and in getAuthStatus (e.g. a CLI version gate). Returns a refusal message or null. */
+  preflight?(exe: string, env: Record<string, string | undefined>, method: AuthMethodSpec): Promise<string | null>;
+  /** Checks `agentInfo` from `initialize`. Returns a refusal message or null. */
+  checkAgentInfo?(agentInfo: any): string | null;
+  /** If set, an ACP "authentication required" error (-32000) is shown with this message. */
+  authRequiredMessage?(method: AuthMethodSpec): string | undefined;
   /** Lightweight "am I logged in" probe for login-based methods. */
   loginCheck?(exe: string, env: Record<string, string | undefined>, method: AuthMethodSpec): Promise<{ ready: boolean; detail: string }>;
   /**
@@ -131,9 +153,11 @@ export class AcpAdapter implements AgentAdapter {
       return { ready: false, methodId: gate.method?.id, mode: gate.method?.mode ?? "unknown", detail: "Blocked by compliance policy", blockedReason: gate.reason };
     }
     const { method, mode } = gate;
+    const refused = await this.preflightProblem(method);
+    if (refused) return { ready: false, methodId: method.id, mode, detail: refused };
     if (method.secretName) {
       const secret = await this.cfg.ctx.getSecret(method.secretName);
-      if (!secret) return { ready: false, methodId: method.id, mode, detail: `${method.secretName} not set (add it to the keychain or environment)` };
+      if (!secret) return { ready: false, methodId: method.id, mode, detail: `${method.secretName} not set (add it to the keychain or environment)${this.hint(method)}` };
       const exe = findExecutable(this.candidates());
       if (this.cfg.verifyAuth && exe) {
         try {
@@ -159,6 +183,37 @@ export class AcpAdapter implements AgentAdapter {
     return { ready: true, methodId: method.id, mode, detail: "auth verified on first prompt" };
   }
 
+  private hint(method: AuthMethodSpec): string {
+    const h = this.cfg.missingSecretHint?.(method);
+    return h ? ` ${h}` : "";
+  }
+
+  /** Runs cfg.preflight with the child env. A throwing check refuses (fail closed). */
+  private async preflightProblem(method: AuthMethodSpec): Promise<string | null> {
+    if (!this.cfg.preflight) return null;
+    const exe = findExecutable(this.candidates());
+    if (!exe) return null;
+    try {
+      const env = { ...(this.cfg.instance.env ?? {}), ...(await this.cfg.buildEnv({ method })) };
+      return await this.cfg.preflight(exe, env, method);
+    } catch (e) {
+      return `auth check failed: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
+  /** True only if the current client process is alive and created or loaded this session id. */
+  isSessionLive(session: AgentSession): boolean {
+    return !!this.client && !this.client.hasExited && this.client.hasSession(session.nativeSessionId);
+  }
+
+  /** Show the driver's message for an ACP "authentication required" error. */
+  private mapAuthError(e: unknown): Error {
+    const gate = checkAuthAllowed(this.cfg.instance);
+    const msg = gate.allowed ? this.cfg.authRequiredMessage?.(gate.method) : undefined;
+    if (msg && (e as { code?: unknown } | null)?.code === ACP_AUTH_REQUIRED) return new Error(msg);
+    return e instanceof Error ? e : new Error(String(e));
+  }
+
   // ---- connection ---------------------------------------------------------
 
   protected async ensureClient(): Promise<AcpClient> {
@@ -177,10 +232,12 @@ export class AcpAdapter implements AgentAdapter {
     let secret: string | undefined;
     if (method.secretName) {
       secret = await this.cfg.ctx.getSecret(method.secretName);
-      if (!secret) throw new Error(`${method.secretName} is not set; cannot use ${method.label}.`);
+      if (!secret) throw new Error(`${method.secretName} is not set; cannot use ${method.label}.${this.hint(method)}`);
     }
     const exe = findExecutable(this.candidates());
     if (!exe) throw new Error(`${this.cfg.executables[0]} is not installed (not found on PATH).`);
+    const refused = await this.preflightProblem(method);
+    if (refused) throw new Error(refused);
     await this.cfg.prepare?.(method);
     const env = {
       ...(this.cfg.instance.env ?? {}),
@@ -198,6 +255,11 @@ export class AcpAdapter implements AgentAdapter {
         throw new Error(denied);
       }
     }
+    const badInfo = this.cfg.checkAgentInfo?.(client.agentInfo);
+    if (badInfo) {
+      client.dispose();
+      throw new Error(badInfo);
+    }
     if (this.cfg.verifyAuth && method.secretName) {
       let problem: string | null = null;
       try {
@@ -211,14 +273,22 @@ export class AcpAdapter implements AgentAdapter {
       }
     }
     // Authenticate via ACP only for the user's selected method.
-    const wanted = this.cfg.acpAuthMethodId?.(method);
-    if (wanted && client.authMethods.some((m) => m.id === wanted)) {
-      try {
-        await client.authenticate(wanted);
-      } catch (e) {
+    const raw = this.cfg.acpAuthMethodId?.(method);
+    const want: AcpAuthRequest | undefined = typeof raw === "string" ? { methodId: raw } : raw;
+    if (want) {
+      const advertised = client.authMethods.some((m) => m.id === want.methodId);
+      if (!advertised && typeof want.ifMissing === "object") {
         client.dispose();
-        const msg = e instanceof Error ? e.message : String(e);
-        throw new Error(`ACP authenticate(${wanted}) failed: ${msg}`);
+        throw new Error(want.ifMissing.fail);
+      }
+      if (advertised || want.ifMissing === "force") {
+        try {
+          await client.authenticate(want.methodId, want.meta);
+        } catch (e) {
+          client.dispose();
+          const msg = e instanceof Error ? e.message : String(e);
+          throw new Error(`ACP authenticate(${want.methodId}) failed: ${msg}`);
+        }
       }
     }
     client.onExit((msg) => {
@@ -262,7 +332,9 @@ export class AcpAdapter implements AgentAdapter {
   async createSession(options: SessionOptions): Promise<AgentSession> {
     await this.assertModelAllowed(options.modelId);
     const client = await this.ensureClient();
-    const info = await client.newSession(options.cwd);
+    const info = await client.newSession(options.cwd).catch((e) => {
+      throw this.mapAuthError(e);
+    });
     if (info.models.length && !this.modelCache) this.modelCache = info.models;
     // If no model was selected the agent's default applies: gate that before any prompt.
     if (!options.modelId) await this.assertModelAllowed(info.currentModelId, true);
@@ -281,6 +353,8 @@ export class AcpAdapter implements AgentAdapter {
     let info: AcpSessionInfo;
     try {
       info = await client.loadSession(nativeId, options.cwd);
+    } catch (e) {
+      throw this.mapAuthError(e);
     } finally {
       client.setSink(nativeId, null);
     }
@@ -396,7 +470,7 @@ export class AcpAdapter implements AgentAdapter {
     const text = request.handoffContext ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
     client.prompt(sid, text).then(
       (stop) => queue.push({ kind: "done", stop }),
-      (err) => queue.push({ kind: "error", message: err instanceof Error ? err.message : String(err), recoverable: true }),
+      (err) => queue.push({ kind: "error", message: this.mapAuthError(err).message, recoverable: true }),
     );
 
     try {

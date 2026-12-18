@@ -373,6 +373,8 @@ export class AcpClient {
   private stderrBytes = 0;
   private stderrLimit: number;
   private disposed = false;
+  /** Session ids this process created or loaded. Cleared when the process exits or is disposed. */
+  private liveSessions = new Set<string>();
   private exitError: string | undefined;
   readonly exited: Promise<void>;
   private onExitHandlers: Array<(msg: string) => void> = [];
@@ -382,6 +384,7 @@ export class AcpClient {
     this.exited = transport.exited.then((code) => {
       if (!this.disposed) {
         this.exitError = `agent process exited${code === null ? "" : ` with code ${code}`}`;
+        this.liveSessions.clear();
         const tail = this.stderrTail();
         const msg = tail ? `${this.exitError}: ${tail.split("\n").slice(-3).join(" | ")}` : this.exitError;
         this.failAllPermissions();
@@ -477,9 +480,15 @@ export class AcpClient {
     } catch {}
   }
 
+  /** True while this process is alive and created or loaded `sessionId`. */
+  hasSession(sessionId: string): boolean {
+    return !this.disposed && !this.hasExited && this.liveSessions.has(sessionId);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.liveSessions.clear();
     this.failAllPermissions();
     try {
       this.closeSignal?.();
@@ -489,12 +498,13 @@ export class AcpClient {
 
   // ---- ACP requests -------------------------------------------------------
 
-  async authenticate(methodId: string): Promise<void> {
-    await this.ctx.request("authenticate", { methodId });
+  async authenticate(methodId: string, meta?: Record<string, unknown>): Promise<void> {
+    await this.ctx.request("authenticate", meta ? { methodId, _meta: meta } : { methodId });
   }
 
   async newSession(cwd: string): Promise<AcpSessionInfo> {
     const res: any = await this.ctx.request("session/new", { cwd, mcpServers: [] });
+    if (!this.disposed && !this.hasExited) this.liveSessions.add(res.sessionId);
     return { sessionId: res.sessionId, ...extractModels(res), raw: res };
   }
 
@@ -505,6 +515,7 @@ export class AcpClient {
   async loadSession(sessionId: string, cwd: string): Promise<AcpSessionInfo> {
     if (!this.canLoadSession) throw new Error("agent does not advertise loadSession");
     const res: any = await this.ctx.request("session/load", { sessionId, cwd, mcpServers: [] });
+    if (!this.disposed && !this.hasExited) this.liveSessions.add(sessionId);
     return { sessionId, ...extractModels(res ?? {}), raw: res };
   }
 

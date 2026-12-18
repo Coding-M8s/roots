@@ -415,6 +415,10 @@ export class ClaudeAdapter implements AgentAdapter {
     if (session.modelId && session.modelId !== "default") options.model = session.modelId;
     if (session.nativeSessionId) options.resume = session.nativeSessionId;
     const resumed = !!session.nativeSessionId;
+    // Bounded stderr tail, used ONLY to recognise a missing session; never logged, emitted or stored.
+    let stderrTail = "";
+    options.stderr = (d: string) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_BYTES); };
+    const sessionGoneBody = () => ({ type: "execution.error", message: SESSION_GONE_MESSAGE, recoverable: true, sessionGone: true }) as const;
 
     const prompt = request.handoffContext ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
 
@@ -446,7 +450,10 @@ export class ClaudeAdapter implements AgentAdapter {
         }
         queue.push({ kind: "end" });
       } catch (e) {
-        if (!refused && !abort.signal.aborted) push({ type: "execution.error", message: errMsg(e), recoverable: false });
+        if (!refused && !abort.signal.aborted) {
+          if (resumed && (SESSION_GONE_RE.test(errMsg(e)) || SESSION_GONE_RE.test(stderrTail))) push(sessionGoneBody());
+          else push({ type: "execution.error", message: errMsg(e), recoverable: false });
+        }
         queue.push({ kind: "end" });
       }
     })();
@@ -466,6 +473,7 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!terminal) {
         if (refused) yield wrap({ type: "execution.error", message: refused, recoverable: false });
         else if (abort.signal.aborted) yield wrap({ type: "execution.cancelled" });
+        else if (resumed && SESSION_GONE_RE.test(stderrTail)) yield wrap(sessionGoneBody());
         else yield wrap({ type: "execution.error", message: "Claude ended without a result.", recoverable: true });
       }
     } finally {
@@ -557,13 +565,19 @@ export class ClaudeAdapter implements AgentAdapter {
           push({ type: "turn.completed", stopReason: sr === "max_tokens" ? "max_tokens" : sr === "refusal" ? "refusal" : "end_turn" }, { subtype: m.subtype });
         } else {
           const detail = m.subtype === "success" ? m.result : Array.isArray(m.errors) && m.errors.length ? m.errors.join("; ") : m.subtype;
-          push({ type: "execution.error", message: clip(String(detail || m.subtype), 1000), recoverable: m.subtype !== "error_during_execution" }, { subtype: m.subtype });
+          if (resumed && SESSION_GONE_RE.test(String(detail))) push({ type: "execution.error", message: SESSION_GONE_MESSAGE, recoverable: true, sessionGone: true }, { subtype: m.subtype });
+          else push({ type: "execution.error", message: clip(String(detail || m.subtype), 1000), recoverable: m.subtype !== "error_during_execution" }, { subtype: m.subtype });
         }
         return;
       }
     }
   }
 }
+
+/** The SDK's text when `resume` names a session the CLI no longer has. */
+const SESSION_GONE_RE = /No conversation found with session ID:/;
+const SESSION_GONE_MESSAGE = "This Claude session no longer exists. Send your message again to continue in a new session with this conversation's history.";
+const STDERR_TAIL_BYTES = 4096;
 
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);

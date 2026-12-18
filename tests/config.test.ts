@@ -5,7 +5,7 @@ import { makeApp } from "./helpers.ts";
 describe("compliance via ConfigService", () => {
   test("defaults: one instance per builtin driver, all permitted", () => {
     const { config } = makeApp({ instances: [] });
-    expect(config.listInstances().map((i) => i.id).sort()).toEqual(["claude", "codex", "cursor", "grok", "opencode"]);
+    expect(config.listInstances().map((i) => i.id).sort()).toEqual(["antigravity", "claude", "codex", "cursor", "grok", "opencode"]);
     for (const i of config.listInstances()) expect(checkAuthAllowed(i).allowed).toBe(true);
   });
   test("claude_code_login is unclear: blocked until opt-in, optOut re-blocks", () => {
@@ -73,6 +73,46 @@ describe("compliance via ConfigService", () => {
     expect(config.getInstance("grok")!.optedInAuthMethods).toEqual(["grok_login"]);
     expect(config.getInstance("my-acp")!.driverId).toBe("acp");
     expect(repos.instances.list().length).toBe(2);
+  });
+});
+
+describe("Grok Build rename and the antigravity driver", () => {
+  test("defaults: new display names, cursor defaults to its API key, antigravity to gemini_api_key", () => {
+    const { config } = makeApp({ instances: [] });
+    expect(config.getInstance("cursor")).toMatchObject({ displayName: "Grok Build (Cursor)", authMethodId: "cursor_api_key" });
+    expect(config.getInstance("grok")!.displayName).toBe("Grok Build (xAI CLI)");
+    expect(config.getInstance("antigravity")).toMatchObject({ driverId: "antigravity", displayName: "Antigravity", authMethodId: "gemini_api_key" });
+  });
+  test("a stored database from before still gets the antigravity instance", () => {
+    const { repos, config } = makeApp({ instances: [] });
+    repos.instances.upsert({ id: "codex", driverId: "codex", displayName: "Codex", authMethodId: "openai_api_key", enabled: true });
+    config.reload();
+    expect(config.getInstance("antigravity")!.driverId).toBe("antigravity");
+  });
+  test("stored old default names are updated, custom names are kept", () => {
+    const { repos, config } = makeApp({ instances: [] });
+    repos.instances.upsert({ id: "cursor", driverId: "cursor", displayName: "Cursor", authMethodId: "cursor_api_key", enabled: true });
+    repos.instances.upsert({ id: "grok", driverId: "grok", displayName: "Grok", authMethodId: "xai_api_key", enabled: true });
+    repos.instances.upsert({ id: "cursor-work", driverId: "cursor", displayName: "Cursor", authMethodId: "cursor_api_key", enabled: true });
+    config.reload();
+    expect(config.getInstance("cursor")!.displayName).toBe("Grok Build (Cursor)");
+    expect(config.getInstance("grok")!.displayName).toBe("Grok Build (xAI CLI)");
+    expect(config.getInstance("cursor-work")!.displayName).toBe("Cursor"); // not a default instance id: left alone
+    repos.instances.upsert({ id: "cursor", driverId: "cursor", displayName: "My Cursor", authMethodId: "cursor_api_key", enabled: true });
+    config.reload();
+    expect(config.getInstance("cursor")!.displayName).toBe("My Cursor");
+  });
+  test("a stored cursor_login instance is off until opt-in; a stored instance with no method fails closed", () => {
+    const { repos, config } = makeApp({ instances: [] });
+    repos.instances.upsert({ id: "cursor", driverId: "cursor", displayName: "Cursor", authMethodId: "cursor_login", enabled: true });
+    config.reload();
+    expect(checkAuthAllowed(config.getInstance("cursor")!).allowed).toBe(false);
+    // Old rows could have no stored method, which used to mean cursor_login. Never turn that into the API key silently.
+    repos.instances.upsert({ id: "cursor", driverId: "cursor", displayName: "Cursor", enabled: true });
+    config.reload();
+    const i = config.getInstance("cursor")!;
+    expect(i.authMethodId).toBe("cursor_login");
+    expect(checkAuthAllowed(i).allowed).toBe(false);
   });
 });
 

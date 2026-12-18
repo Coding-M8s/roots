@@ -1,7 +1,9 @@
 /**
- * Cursor driver: `cursor-agent acp` (documented ACP server).
+ * Cursor driver: `cursor-agent acp` (documented ACP server). Cursor was renamed Grok Build on 2026-11-30;
+ * the driver id stays `cursor`.
  *
  * Auth:
+ *  - cursor_api_key is the default. cursor_login is unclear (opt-in): the docs that allowed it are gone.
  *  - cursor_login: Cursor's own stored login. Roots never reads it; we only call
  *    ACP `authenticate({methodId:"cursor_login"})`. CURSOR_API_KEY / CURSOR_AUTH_TOKEN*
  *    are stripped from the child env so there is no silent switch to a key.
@@ -52,6 +54,10 @@ export function createCursorAdapter(instance: AgentInstanceConfig, ctx: DriverCo
       CURSOR_AUTH_TOKEN_FILE: undefined,
     }),
     acpAuthMethodId: (method) => (method.id === "cursor_login" ? "cursor_login" : undefined),
+    missingSecretHint: (method) =>
+      method.id === "cursor_api_key"
+        ? `To use your Cursor login instead, run \`roots auth use ${instance.id} cursor_login --confirm-billing-change\` and then \`roots auth optin ${instance.id} cursor_login\`.`
+        : undefined,
     loginCheck: async (exe, env) => {
       const r = await runCommand([exe, "status"], { env, timeoutMs: 15000 });
       const out = stripAnsi(r.stdout + r.stderr);
@@ -76,7 +82,7 @@ export function createCursorAdapter(instance: AgentInstanceConfig, ctx: DriverCo
 
 export const cursorDriver: DriverDefinition = {
   id: "cursor",
-  displayName: "Cursor",
+  displayName: "Grok Build (Cursor)",
   executables: ["cursor-agent", "agent"],
   authMethods: AUTH_METHODS.cursor,
   defaultAuthMethodId: defaultAuthMethodId("cursor"),

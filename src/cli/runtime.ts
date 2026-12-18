@@ -50,7 +50,7 @@ export async function createRuntime(opts: { agents?: boolean } = {}): Promise<Ru
     for (const id of ["mock-a", "mock-b"]) {
       if (!existing.has(id)) repos.instances.upsert({ id, driverId: "mock", displayName: id === "mock-a" ? "Mock A" : "Mock B" });
     }
-    for (const id of ["claude", "codex", "cursor", "grok", "opencode"] as const) {
+    for (const id of ["claude", "codex", "cursor", "grok", "opencode", "antigravity"] as const) {
       if (!existing.has(id)) repos.instances.upsert({ id, driverId: id, displayName: id, enabled: false });
     }
     db.sqlite.close();

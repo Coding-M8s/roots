@@ -166,6 +166,11 @@ export class NativeSessionRepo {
     }
     return this.get(rootsSessionId, instanceId)!;
   }
+  delete(rootsSessionId: string, instanceId: string) {
+    this.db.delete(s.nativeAgentSessions)
+      .where(and(eq(s.nativeAgentSessions.rootsSessionId, rootsSessionId), eq(s.nativeAgentSessions.instanceId, instanceId)))
+      .run();
+  }
   setHandoffSeq(rootsSessionId: string, instanceId: string, seq: number) {
     this.db.update(s.nativeAgentSessions)
       .set({ handoffSeq: seq, lastUsedAt: now() })
