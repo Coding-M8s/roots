@@ -19,15 +19,26 @@ case "$(git -C "$DIR" remote get-url origin)" in
   *) say "$DIR is not a clone of Roots. Set ROOTS_DEV_DIR to an empty folder."; exit 1 ;;
 esac
 
-before="$(git -C "$DIR" rev-parse HEAD)"
-if git -C "$DIR" fetch -q origin main 2>/dev/null; then
-  git -C "$DIR" reset -q --hard origin/main
-else
-  say "cannot reach GitHub, starting the version from $(git -C "$DIR" log -1 --format=%cr)"
-fi
-after="$(git -C "$DIR" rev-parse HEAD)"
-if [ "$before" != "$after" ] || [ ! -d "$DIR/node_modules" ]; then
-  [ "$before" != "$after" ] && say "updated to $(git -C "$DIR" log -1 --format='%h %s')"
+# The update for the next start runs in the background, so this start never waits for the network.
+update() {
+  mkdir "$DIR/.update.lock" 2>/dev/null || return 0
+  trap 'rmdir "$DIR/.update.lock"' EXIT
+  before="$(git -C "$DIR" rev-parse HEAD)"
+  if git -C "$DIR" fetch -q origin main 2>/dev/null; then
+    git -C "$DIR" reset -q --hard origin/main
+  else
+    echo "cannot reach GitHub, the next start uses this version"; return 0
+  fi
+  after="$(git -C "$DIR" rev-parse HEAD)"
+  if [ "$before" != "$after" ]; then
+    (cd "$DIR" && "$BUN" install --frozen-lockfile >/dev/null) && echo "updated to $(git -C "$DIR" log -1 --format='%h %s'), used from the next start" || echo "bun install failed"
+  fi
+}
+if [ "${1:-}" = "--update-in-background" ]; then update; exit 0; fi
+
+if [ ! -d "$DIR/node_modules" ]; then
   (cd "$DIR" && "$BUN" install --frozen-lockfile >/dev/null) || { say "bun install failed in $DIR"; exit 1; }
 fi
+find "$DIR/.update.lock" -maxdepth 0 -mmin +10 -exec rmdir {} \; 2>/dev/null || true # a lock left by a killed update
+nohup "$0" --update-in-background >"$DIR/update.log" 2>&1 </dev/null &
 exec "$BUN" "$DIR/src/cli/main.tsx" "$@"

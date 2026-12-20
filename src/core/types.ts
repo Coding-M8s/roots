@@ -325,6 +325,9 @@ export interface AgentAdapter {
   getAuthStatus(): Promise<AuthStatus>;
   listModels(): Promise<ModelInfo[]>;
 
+  /** Start the connection now so the first turn does not wait for it. Creates no native session and sends nothing. */
+  warmUp?(): Promise<void>;
+
   createSession(options: SessionOptions): Promise<AgentSession>;
   resumeSession?(nativeId: string, options: SessionOptions): Promise<AgentSession>;
   setModel?(session: AgentSession, modelId: string): Promise<void>;

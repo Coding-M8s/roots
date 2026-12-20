@@ -214,3 +214,29 @@ describe("opencode asks before it acts", () => {
     expect(stillAllowed([{ id: "b", permissions: [{ action: "*", resource: "*", effect: "ask" }, { action: "shell", resource: "git *", effect: "allow" }] }])).toBe("b: shell");
   });
 });
+
+describe("opencode warm-up", () => {
+  const build = (runAgentList: typeof fakeAgentList) => {
+    const fake = fakeAcpAgent(() => {}, { models: true });
+    let spawns = 0;
+    const ad = createOpencodeAdapter(inst, memCtx(), { transportFactory: () => (spawns++, fake.transport) }, { runAuthList: async () => "┌  Credentials\n└  0 credentials\n", runAgentList });
+    return { ad, fake, spawns: () => spawns };
+  };
+  test("a turn after warm-up reuses the connection, and the ask check came before session/new", async () => {
+    let checks = 0;
+    const { ad, fake, spawns } = build(async (exe, env) => (checks++, fakeAgentList(exe, env)));
+    await ad.warmUp!();
+    expect([spawns(), checks]).toEqual([1, 2]);
+    expect(fake.received.some((r) => r.method === "session/new")).toBe(false);
+    const s = await ad.createSession({ rootsSessionId: "rs", cwd: "/tmp" });
+    await collect(ad.execute(s, { turnId: "t", prompt: "x" }, new AbortController().signal));
+    expect([spawns(), checks]).toEqual([1, 2]);
+    expect(fake.received.some((r) => r.method === "session/new")).toBe(true);
+  });
+  test("a failed warm-up does not break the turn, which reports the error itself", async () => {
+    const { ad, spawns } = build(async () => JSON.stringify([{ id: "build", permissions: [allowAll] }]));
+    await expect(ad.warmUp!()).rejects.toThrow("still allowed");
+    await expect(ad.createSession({ rootsSessionId: "rs", cwd: "/tmp" })).rejects.toThrow("still allowed");
+    expect(spawns()).toBe(0);
+  });
+});

@@ -291,6 +291,7 @@ export class RootsController {
     const exists = this.state.agents.some((a) => a.instanceId === instanceId);
     this.state.agents = exists ? this.state.agents.map((a) => (a.instanceId === instanceId ? v : a)) : [...this.state.agents, v];
     this.notify();
+    if (instanceId === this.state.session?.activeInstanceId) this.warmActive();
     return v;
   }
 
@@ -331,6 +332,15 @@ export class RootsController {
     this.state.queuePaused = this.state.queue.length > 0; // left over from an earlier run: wait for the user
     this.eventSeq = this.repos.events.maxSeq(row.id);
     this.notify();
+    this.warmActive();
+  }
+
+  /** Connect the active agent in the background so the first message does not wait for it. Only for an agent that is installed, allowed and signed in. Errors are left to the real turn. */
+  private warmActive() {
+    const id = this.state.session?.activeInstanceId;
+    const v = id ? this.state.agents.find((a) => a.instanceId === id) : undefined;
+    if (!id || !v?.allowed || !v.availability?.installed || !v.auth?.ready) return;
+    try { void Promise.resolve(this.deps.adapters.get(id).warmUp?.()).catch(() => {}); } catch { /* the turn reports it */ }
   }
 
   /** Access level for new sessions. "full" is never a default: it must be chosen per session. */
@@ -491,6 +501,7 @@ export class RootsController {
     if (model) this.config.setLastModel(instanceId, model);
     this.state.session = { ...sess, activeInstanceId: instanceId, activeModelId: model, previousInstanceId: prev };
     this.state.error = undefined;
+    this.warmActive();
     // A cached live session was created with another model: apply it now (or drop it so the next send does).
     const live = this.liveSessions.get(`${sess.id}:${instanceId}`);
     if (live && model && live.modelId !== model) await this.applyModelToLive(sess.id, instanceId, live, model);
@@ -748,6 +759,10 @@ export class RootsController {
     if (signal.aborted) return cancelledEarly();
     if (!auth.ready) return blocked(auth.blockedReason ?? `${inst.displayName} is not ready: ${auth.detail}`, "auth_blocked");
 
+    // The checkpoint runs while the session starts. The prompt is only sent after it is done.
+    const snapshot = (label: string) => withTimeout(Promise.resolve(this.deps.checkpoint?.(sess.projectPath, sess.id, label)), CHECKPOINT_TIMEOUT_MS).catch(() => undefined);
+    const beforeP = snapshot(`${turnId}-before`);
+
     // 2. Native session.
     let nativeInfo: Awaited<ReturnType<RootsController["ensureNative"]>>;
     try { nativeInfo = await this.ensureNative(adapter, sess, inst); } catch (e) {
@@ -792,8 +807,7 @@ export class RootsController {
     const caps = await adapter.getCapabilities();
     const access: AccessLevel = (caps.accessLevels ?? ["ask"]).includes(sess.access) ? sess.access : "ask";
     if (access !== sess.access) this.system(`${inst.displayName} has no "${sess.access}" access level. It asks before each action.`, { code: "access_fallback" }, turnId);
-    const snapshot = (label: string) => withTimeout(Promise.resolve(this.deps.checkpoint?.(sess.projectPath, sess.id, label)), CHECKPOINT_TIMEOUT_MS).catch(() => undefined);
-    const before = await snapshot(`${turnId}-before`);
+    const before = await beforeP; // the agent has not been sent anything yet, so this is the state before it edits
     if (signal.aborted) return cancelledEarly();
 
     // 5. Persist user message + interrupted assistant placeholder.
