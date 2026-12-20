@@ -10,26 +10,26 @@ Roots does not include an agent. It uses the agents that are already on your com
 
 ## TL;DR
 
-You need [Bun](https://bun.sh) 1.3 or later, and one agent from [Step 2](#step-2-connect-one-agent).
+You need [Bun](https://bun.sh) 1.3 or later, Git, and one agent from [Step 2](#step-2-connect-one-agent).
 
 ```sh
-git clone git@github.com:Coding-M8s/roots.git
-cd roots
-bun install
-bun link
-roots agents
+git clone https://github.com/Coding-M8s/roots.git ~/.local/share/roots-dev
+ln -s ~/.local/share/roots-dev/scripts/roots-dev ~/.local/bin/roots-dev
+roots-dev agents
 ```
 
 Find an agent that shows `ready`. Then go to your project and start Roots:
 
 ```sh
 cd ~/your-project
-roots
+roots-dev
 ```
 
 Type what you want. Press Enter. That is all.
 
 No agent shows `ready`? Do Step 2.
+
+> **There is no release yet.** Until the first release, the command is `roots-dev`. It starts the newest version from GitHub each time, from its own copy. Where this guide says `roots`, type `roots-dev`. The name `roots` is kept for the release.
 
 ## Step 1: Install Roots
 
@@ -43,29 +43,18 @@ No agent shows `ready`? Do Step 2.
 3. Run these commands:
 
    ```sh
-   git clone git@github.com:Coding-M8s/roots.git
-   cd roots
-   bun install
-   bun link
+   git clone https://github.com/Coding-M8s/roots.git ~/.local/share/roots-dev
+   mkdir -p ~/.local/bin
+   ln -s ~/.local/share/roots-dev/scripts/roots-dev ~/.local/bin/roots-dev
    ```
 
 4. Make sure that it works:
 
    ```sh
-   roots --version
+   roots-dev --version
    ```
 
 You must see a version number, such as `0.1.0`. If you see `command not found`, go to [Fix a problem](#fix-a-problem).
-
-### Always use the newest version
-
-There are no releases yet. `roots-dev` starts the newest version from GitHub each time. It keeps its own copy, so it does not change your clone.
-
-```sh
-git clone https://github.com/Coding-M8s/roots.git ~/.local/share/roots-dev
-ln -s ~/.local/share/roots-dev/scripts/roots-dev ~/.local/bin/roots-dev
-roots-dev --version
-```
 
 ## Step 2: Connect one agent
 
@@ -310,8 +299,7 @@ Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. R
 
 | Problem | Do this |
 |---|---|
-| `roots: command not found` | Run `export PATH="$HOME/.bun/bin:$PATH"`. Add that line to `~/.zshrc` or `~/.bashrc`. |
-| You do not want to use `bun link` | Run `./bin/roots` from the `roots` folder. |
+| `roots-dev: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`. Add that line to `~/.zshrc` or `~/.bashrc`. |
 | `INSTALLED` shows `no` | Install the program of that agent. Open a new terminal. |
 | `AUTH` shows `not ready` | Read the `NOTE` column. Then do Step 2 again. |
 | `this method is off until you opt in` | Run the `roots auth optin` command that Roots shows. |
@@ -327,11 +315,11 @@ Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. R
 
 ## Update or remove Roots
 
-Run these commands in the `roots` folder.
+`roots-dev` updates itself each time it starts. To remove it:
 
 ```sh
-git pull && bun install     # update
-bun unlink                  # remove the roots command
+rm ~/.local/bin/roots-dev
+rm -rf ~/.local/share/roots-dev
 ```
 
 Roots keeps your conversations in one folder. Delete this folder only if you want to delete **all** conversations:

@@ -224,6 +224,26 @@ function providerIdFromName(name: string): string {
  * `●  OpenRouter api`; an "Environment" section lists env-var based providers.
  */
 export function parseOpencodeAuthList(output: string): OpencodeCredential[] {
+  if (/^\s*\[/.test(output)) return parseOpencodeAuthJson(output);
+  const out = parseOpencodeAuthText(output);
+  // Fail closed: text that lists something Roots cannot read must not count as "no logins" (OpenCode 2.6 changed the format).
+  if (!out.length && /\S/.test(output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\s│┌└├]|credentials|environment|\b0\b|variables?|~?\/\S+/gi, ""))) {
+    throw new Error("Roots cannot read the login list of this OpenCode version");
+  }
+  return out;
+}
+
+/** `opencode auth list --format json` (OpenCode 2.6+): providers with their connections. */
+export function parseOpencodeAuthJson(output: string): OpencodeCredential[] {
+  const list: unknown = JSON.parse(output);
+  if (!Array.isArray(list)) throw new Error("unexpected OpenCode login list");
+  return list.flatMap((p: any) => (Array.isArray(p?.connections) ? p.connections : []).map((c: any): OpencodeCredential => ({
+    provider: String(p.id ?? providerIdFromName(String(p.name ?? ""))),
+    type: c?.type === "env" ? "env" : c?.method === "oauth" ? "oauth" : c?.method === "key" || c?.method === "api" ? "api" : "other",
+  })));
+}
+
+function parseOpencodeAuthText(output: string): OpencodeCredential[] {
   const clean = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
   const out: OpencodeCredential[] = [];
   let section: "credentials" | "env" = "credentials";

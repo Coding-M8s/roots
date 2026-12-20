@@ -1,5 +1,5 @@
 #!/bin/sh
-# roots-dev: start Roots from the newest main on GitHub, until there are releases.
+# roots-dev: start Roots from the newest main on GitHub, until there are releases. The name `roots` is kept for the release.
 # It keeps its own clone, so your own checkout and its changes are never touched.
 # Install once:  ln -s ~/.local/share/roots-dev/scripts/roots-dev ~/.local/bin/roots-dev
 # (after a first run of this file, or: git clone https://github.com/Coding-M8s/roots.git ~/.local/share/roots-dev)

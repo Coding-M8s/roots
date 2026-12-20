@@ -63,6 +63,26 @@ describe("opencode auth list parsing", () => {
   });
 });
 
+describe("opencode auth list, OpenCode 2.6", () => {
+  // Shape recorded from OpenCode 2.6.4 (ids removed).
+  const JSON_LIST = JSON.stringify([
+    { id: "openai", name: "OpenAI", connections: [{ type: "credential", id: "c1", label: "OpenAI", method: "oauth" }] },
+    { id: "openrouter", name: "OpenRouter", connections: [{ type: "credential", id: "c2", label: "OpenRouter", method: "key" }] },
+    { id: "anthropic", name: "Anthropic", connections: [{ type: "credential", id: "c3", label: "Anthropic", method: "oauth" }] },
+  ]);
+  test("JSON: a plan login stays blocked, an API key is allowed", () => {
+    const c = parseOpencodeAuthList(JSON_LIST);
+    expect(c).toEqual([{ provider: "openai", type: "oauth" }, { provider: "openrouter", type: "api" }, { provider: "anthropic", type: "oauth" }]);
+    const gate = (m: string) => evaluateOpencodeModel({ optedInAuthMethods: [] }, m, c).allowed;
+    expect([gate("openai/gpt-6"), gate("anthropic/claude-x"), gate("openrouter/x/y")]).toEqual([false, false, true]);
+  });
+  test("text that Roots cannot read refuses, it never means no logins", () => {
+    expect(() => parseOpencodeAuthList("OpenAI      OAuth                       stored\nOpenRouter  OpenRouter  stored\n")).toThrow("cannot read");
+    expect(parseOpencodeAuthList("┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n")).toEqual([]);
+    expect(parseOpencodeAuthList("")).toEqual([]);
+  });
+});
+
 describe("opencode provider gate (pure)", () => {
   const creds = parseOpencodeAuthList(MIXED);
   const gate = (m: string | undefined, opted = false, c = creds) => evaluateOpencodeModel({ optedInAuthMethods: opted ? ["opencode_oauth_providers"] : [] }, m, c);

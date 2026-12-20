@@ -32,6 +32,9 @@ async function defaultAgentList(exe: string, env: Record<string, string | undefi
 }
 
 async function defaultAuthList(exe: string, env: Record<string, string | undefined>): Promise<string> {
+  // JSON first (OpenCode 2.6+). It lists the login method only, never a secret. Older versions print text.
+  const j = await runCommand([exe, "auth", "list", "--format", "json"], { env, timeoutMs: 15000 });
+  if (!j.timedOut && j.code === 0 && /^\s*\[/.test(j.stdout)) return j.stdout;
   const r = await runCommand([exe, "auth", "list"], { env, timeoutMs: 15000 });
   if (r.timedOut || r.code !== 0) throw new Error(`\`opencode auth list\` failed (exit ${r.code ?? "timeout"})`);
   return r.stdout + r.stderr;
