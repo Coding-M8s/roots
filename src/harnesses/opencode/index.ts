@@ -8,16 +8,27 @@
  *   - API-key, env-key, local (ollama) and OpenCode's own (zen/free) models: allowed.
  * Billing mode stays "unknown" because it depends on the chosen provider.
  */
+import { tmpdir } from "node:os";
 import { AUTH_METHODS, defaultAuthMethodId, evaluateOpencodeModel, parseOpencodeAuthList, type OpencodeCredential } from "../../core/compliance.ts";
 import type { AgentInstanceConfig, DriverContext, DriverDefinition, ModelInfo } from "../../core/types.ts";
 import { AcpAdapter } from "../acp/adapter.ts";
 import { runCommand, stripAnsi } from "../util.ts";
+import { askEnv } from "./permissions.ts";
 
 export const BLOCKED_MODEL_NOTE = "(blocked: subscription login)";
 
 export interface OpencodeDeps {
   /** Test seam: returns the stdout of `opencode auth list`. */
   runAuthList?: (exe: string, env: Record<string, string | undefined>) => Promise<string>;
+  /** Test seam: returns the stdout of `opencode debug agents --standalone`. */
+  runAgentList?: (exe: string, env: Record<string, string | undefined>) => Promise<string>;
+}
+
+/** Runs outside the project, with a private server: the shared background one ignores this environment. */
+async function defaultAgentList(exe: string, env: Record<string, string | undefined>): Promise<string> {
+  const r = await runCommand([exe, "debug", "agents", "--standalone"], { env, timeoutMs: 30000, cwd: tmpdir() });
+  if (r.timedOut || r.code !== 0) throw new Error(`\`opencode debug agents\` failed (exit ${r.code ?? "timeout"})`);
+  return r.stdout;
 }
 
 async function defaultAuthList(exe: string, env: Record<string, string | undefined>): Promise<string> {
@@ -53,6 +64,11 @@ export function createOpencodeAdapter(
     executables: ["opencode"],
     command: (exe) => ({ command: exe, args: ["acp", ...(instance.args ?? [])] }),
     buildEnv: () => ({}),
+    sessionEnv: () => {
+      const exe = Bun.which(exeOf()) ?? exeOf();
+      const env = instance.env ?? {};
+      return askEnv((extra) => (deps.runAgentList ?? defaultAgentList)(exe, { ...env, ...extra }), env.OPENCODE_CONFIG_CONTENT ?? process.env.OPENCODE_CONFIG_CONTENT);
+    },
     // No ACP authenticate: the advertised "opencode-login" method just says
     // "run `opencode auth login` in the terminal".
     cliModels: async (exe, env) => {

@@ -63,6 +63,8 @@ export interface AcpAdapterConfig {
    * credential). `secret` is set only for methods with a secretName.
    */
   buildEnv(args: { method: AuthMethodSpec; secret?: string }): Promise<Record<string, string | undefined>> | Record<string, string | undefined>;
+  /** More child env, only for the process that runs sessions. Throwing refuses the connection. */
+  sessionEnv?(): Promise<Record<string, string>>;
   /** Runs before spawn (e.g. create an isolated home dir). */
   prepare?(method: AuthMethodSpec): Promise<void>;
   /** ACP authenticate methodId to call right after initialize, if the agent advertises it. */
@@ -268,6 +270,7 @@ export class AcpAdapter implements AgentAdapter {
     const env = {
       ...(this.cfg.instance.env ?? {}),
       ...(await this.cfg.buildEnv({ method, secret })),
+      ...(await this.cfg.sessionEnv?.()),
     };
     this.currentEnv = env;
     const { command, args } = this.cfg.command(exe);

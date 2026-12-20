@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { evaluateOpencodeModel, parseOpencodeAuthList, checkAuthAllowed, AUTH_METHODS } from "../../src/core/compliance.ts";
 import { BLOCKED_MODEL_NOTE, createOpencodeAdapter, parseOpencodeModels } from "../../src/harnesses/opencode/index.ts";
+import { askEnv, askRules, stillAllowed, type OpencodeRule } from "../../src/harnesses/opencode/permissions.ts";
 import type { AgentInstanceConfig } from "../../src/core/types.ts";
 import { collect, fakeAcpAgent, memCtx } from "./helpers.ts";
 
@@ -24,6 +25,14 @@ const MIXED = `┌  Credentials ~/.local/share/opencode/auth.json
 └  1 environment variable
 `;
 
+const allowAll: OpencodeRule = { action: "*", resource: "*", effect: "allow" };
+/** Like OpenCode: rules from OPENCODE_CONFIG_CONTENT are appended to the agent's own. */
+const agentList = (own: OpencodeRule[]) => async (_exe: string, env: Record<string, string | undefined>) => {
+  const extra = env.OPENCODE_CONFIG_CONTENT ? JSON.parse(env.OPENCODE_CONFIG_CONTENT).agents.build.permissions : [];
+  return JSON.stringify([{ id: "build", permissions: [...own, ...extra] }]);
+};
+const fakeAgentList = agentList([allowAll]);
+
 const inst: AgentInstanceConfig = { id: "oc", driverId: "opencode", displayName: "OpenCode", authMethodId: "opencode_providers", executable: "/bin/sh" };
 const session = { rootsSessionId: "rs", instanceId: "oc", nativeSessionId: "sess-1", cwd: "/tmp" };
 
@@ -33,7 +42,7 @@ function adapter(authList: string | (() => string), fake = fakeAcpAgent(() => {}
     instance,
     memCtx(),
     { transportFactory: () => fake.transport, cliModels: async () => parseOpencodeModels("anthropic/claude-x\nopenai/gpt-5\nopencode/big-pickle\nollama/qwen\nm1\n") },
-    { runAuthList: async () => (calls++, typeof authList === "string" ? authList : authList()) },
+    { runAuthList: async () => (calls++, typeof authList === "string" ? authList : authList()), runAgentList: fakeAgentList },
   );
   return { ad, fake, calls: () => calls };
 }
@@ -147,5 +156,37 @@ describe("opencode adapter gate", () => {
     expect(byId["openai/gpt-5"]!.description ?? "").not.toContain(BLOCKED_MODEL_NOTE); // openai is api-key in MIXED
     expect(byId["opencode/big-pickle"]!.description ?? "").not.toContain(BLOCKED_MODEL_NOTE);
     expect(byId["ollama/qwen"]!.description ?? "").not.toContain(BLOCKED_MODEL_NOTE);
+  });
+});
+
+describe("opencode asks before it acts", () => {
+  const list = (own: OpencodeRule[]) => (env: Record<string, string>) => agentList(own)("", env);
+  const last = (rules: OpencodeRule[], action: string) => rules.findLast((r) => r.action === action || r.action === "*")?.effect;
+
+  test("allow becomes ask, reading stays free, .env files ask", () => {
+    const r = askRules([allowAll]);
+    for (const t of ["edit", "shell", "external_directory", "webfetch", "github_create_issue"]) expect(last(r, t)).toBe("ask");
+    for (const t of ["glob", "grep", "subagent"]) expect(last(r, t)).toBe("allow");
+    expect(r.findLast((x) => x.resource === "*.env")).toEqual({ action: "read", resource: "*.env", effect: "ask" });
+  });
+  test("the user's deny rules and their order are kept", () => {
+    const deny: OpencodeRule = { action: "shell", resource: "rm *", effect: "deny" };
+    const r = askRules([allowAll, deny, { action: "edit", resource: "docs/**", effect: "allow" }]);
+    expect(r.at(-2)).toEqual(deny);
+    expect(r.at(-1)).toEqual({ action: "edit", resource: "docs/**", effect: "ask" });
+  });
+  test("rules go on the agent, project settings are off, other user settings stay", async () => {
+    const env = await askEnv(list([allowAll, { action: "shell", resource: "git *", effect: "allow" }]), '{"model":"x/y","agents":{"build":{"color":"red"}}}');
+    const c = JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+    expect(env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe("1");
+    expect(c.model).toBe("x/y");
+    expect(c.agents.build.color).toBe("red");
+    expect(last(c.agents.build.permissions, "shell")).toBe("ask");
+  });
+  test("refuses when the rules do not take effect or cannot be read", async () => {
+    await expect(askEnv(async () => JSON.stringify([{ id: "build", permissions: [allowAll] }]))).rejects.toThrow("still allowed for build: *");
+    await expect(askEnv(async () => "unknown command")).rejects.toThrow("Update OpenCode");
+    await expect(askEnv(list([allowAll]), "{ // comment\n}")).rejects.toThrow("not plain JSON");
+    expect(stillAllowed([{ id: "b", permissions: [{ action: "*", resource: "*", effect: "ask" }, { action: "shell", resource: "git *", effect: "allow" }] }])).toBe("b: shell");
   });
 });
