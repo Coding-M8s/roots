@@ -11,7 +11,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "help", description: "Show commands and keys" },
   { name: "agent", args: "[id]", description: "Switch agent (picker if no id)" },
   { name: "agents", description: "List agents, auth and billing status" },
-  { name: "model", args: "[id]", description: "Switch model for the current agent" },
+  { name: "model", args: "[id]", description: "Pick a model from every agent's list, or set one by id" },
   { name: "models", description: "List models of the current agent" },
   { name: "access", args: "[level]", description: "What the agent may do without asking: ask, edits, auto, full" },
 

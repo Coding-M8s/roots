@@ -13,7 +13,7 @@ import { ActiveStreamingResponse } from "./components/ActiveStreamingResponse.ts
 import { AgentPicker } from "./components/AgentPicker.tsx";
 import { ConfirmPrompt } from "./components/ConfirmPrompt.tsx";
 import { ErrorNotice } from "./components/ErrorNotice.tsx";
-import { ModelPicker } from "./components/ModelPicker.tsx";
+import { AllModelsPicker, ModelPicker } from "./components/ModelPicker.tsx";
 import { PermissionPrompt } from "./components/PermissionPrompt.tsx";
 import { Picker } from "./components/Picker.tsx";
 import { PromptComposer } from "./components/PromptComposer.tsx";
@@ -226,19 +226,26 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     );
   } else if (overlay?.kind === "model") {
     const a = findAgent(state, overlay.agentId);
-    overlayEl = (
+    const pickModel = (modelId: string | undefined) => {
+      close();
+      if (modelId) ctl.setModel(modelId).then(() => say(`Model set to ${modelId}.`, "dim")).catch((e) => say(errText(e), "error"));
+      else ctl.clearModel().then(() => say("Model reset to the agent's default.", "dim")).catch((e) => say(errText(e), "error"));
+    };
+    overlayEl = overlay.all ? (
+      <AllModelsPicker
+        agents={state.agents}
+        currentAgentId={sess?.activeInstanceId}
+        currentModelId={sess?.activeModelId}
+        probe={(id) => ctl.probeAgent(id)}
+        onCancel={close}
+        onSelect={(agentId, modelId) => { if (agentId === sess?.activeInstanceId) pickModel(modelId); else void doSwitch(agentId, modelId); }}
+      />
+    ) : (
       <ModelPicker
         agent={a}
         currentModelId={overlay.agentId === sess?.activeInstanceId ? sess?.activeModelId : undefined}
         onCancel={close}
-        onSelect={(modelId) => {
-          if (overlay.switchAgent) void doSwitch(overlay.agentId, modelId);
-          else {
-            close();
-            if (modelId) ctl.setModel(modelId).then(() => say(`Model set to ${modelId}.`, "dim")).catch((e) => say(errText(e), "error"));
-            else ctl.clearModel().then(() => say("Model reset to the agent's default.", "dim")).catch((e) => say(errText(e), "error"));
-          }
-        }}
+        onSelect={(modelId) => { if (overlay.switchAgent) void doSwitch(overlay.agentId, modelId); else pickModel(modelId); }}
       />
     );
   } else if (overlay?.kind === "pick") {
