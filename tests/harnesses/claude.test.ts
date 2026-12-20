@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ClaudeAdapter, NO_KEY_DETAIL, buildChildEnv, buildLoginEnv, parseAuthStatus, loadTrustedMcpServers, toolKind, type ClaudeQueryFn } from "../../src/harnesses/claude/adapter.ts";
 import { allDrivers } from "../../src/harnesses/index.ts";
 import type { AgentEvent, AgentInstanceConfig } from "../../src/core/types.ts";
+import { writeFileSync as wf } from "node:fs";
 import { collect, memCtx } from "./helpers.ts";
 
 const inst: AgentInstanceConfig = { id: "claude", driverId: "claude", displayName: "Claude", authMethodId: "anthropic_api_key", executable: "claude" };
@@ -14,7 +15,7 @@ const req = { turnId: "t1", prompt: "hi" };
 const init = (src = "ANTHROPIC_API_KEY") => ({ type: "system", subtype: "init", apiKeySource: src, session_id: "sess-1", model: "claude-x" });
 const ok = { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 0.01 };
 
-interface Captured { params?: { prompt: string; options?: Record<string, any> }; closed: boolean }
+interface Captured { params?: { prompt: any; options?: Record<string, any> }; closed: boolean }
 function fakeQuery(script: (ctx: { options: any; sleep: () => Promise<void> }) => AsyncGenerator<any>, cap: Captured = { closed: false }): ClaudeQueryFn {
   return (params) => {
     cap.params = params;
@@ -57,7 +58,7 @@ describe("claude adapter", () => {
     expect(tc[1]).toMatchObject({ status: "failed", output: "boom" });
     expect(evs.find((e) => e.type === "usage.updated")).toMatchObject({ inputTokens: 10, outputTokens: 5, costUsd: 0.01 });
     for (const e of evs) expect(e).toMatchObject({ rootsSessionId: "rs1", instanceId: "claude", turnId: "t1" });
-    expect(cap.params!.prompt).toBe("CTX\n\n---\n\nhi");
+    expect((await cap.params!.prompt[Symbol.asyncIterator]().next()).value.message.content).toBe("CTX\n\n---\n\nhi");
   });
 
   test("second turn resumes native session", async () => {
@@ -361,5 +362,242 @@ describe("claude adapter", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  describe("access, steer, questions, attachments, usage", () => {
+    const run = async (a: ClaudeAdapter, r: any = req, s = session()) => collect(a.execute(s, r, new AbortController().signal));
+    const first = async (cap: Captured) => (await cap.params!.prompt[Symbol.asyncIterator]().next()).value;
+
+    test("access maps to permissionMode; unknown falls back to ask; per-turn beats session", async () => {
+      const modes: Record<string, any> = {};
+      for (const acc of ["ask", "edits", "auto", "full", "bogus", undefined]) {
+        const cap: Captured = { closed: false };
+        await run(adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap)), { ...req, access: acc });
+        modes[String(acc)] = cap.params!.options!;
+      }
+      expect(modes.ask.permissionMode).toBe("default");
+      expect(modes.edits.permissionMode).toBe("acceptEdits");
+      expect(modes.auto.permissionMode).toBe("auto");
+      expect(modes.full).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
+      expect(modes.bogus.permissionMode).toBe("default");
+      expect(modes.bogus.allowDangerouslySkipPermissions).toBeUndefined();
+      expect(modes.undefined.permissionMode).toBe("default");
+      const a = adapter(fakeQuery(async function* () { yield init(); yield ok; }));
+      const caps = await a.getCapabilities();
+      expect(caps).toMatchObject({ images: true, steer: true, compact: true, accessEnforcedBy: "agent", accessLevels: ["ask", "edits", "auto", "full"] });
+    });
+
+    test("session access is the default for turns", async () => {
+      const cap: Captured = { closed: false };
+      const a = adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap));
+      const s = await a.createSession({ rootsSessionId: "rs1", cwd: "/tmp", access: "edits" });
+      await run(a, req, s);
+      expect(cap.params!.options!.permissionMode).toBe("acceptEdits");
+    });
+
+    test("steer: result of the steered message ends the turn; late steer is false", async () => {
+      let a!: ClaudeAdapter;
+      const s = session();
+      const cap: Captured = { closed: false };
+      a = adapter(fakeQuery(async function* () {
+        yield init();
+        const it = cap.params!.prompt[Symbol.asyncIterator]();
+        await it.next();
+        // steered message arrives while running
+        expect(await a.steer(s, "also do X")).toBe(true);
+        const steered = (await it.next()).value;
+        expect(steered.message.content).toBe("also do X");
+        yield { type: "assistant", uuid: "a1", message: { id: "m1", content: [{ type: "text", text: "one" }] }, user_message_uuids: [steered.uuid] };
+        yield ok;
+      }, cap));
+      const evs = await run(a, req, s);
+      expect(types(evs).at(-1)).toBe("turn.completed");
+      expect(await a.steer(s, "late")).toBe(false);
+    });
+
+    test("steer: a result before the steered message is answered does not end the turn", async () => {
+      let a!: ClaudeAdapter;
+      const s = session();
+      const cap: Captured = { closed: false };
+      a = adapter(fakeQuery(async function* () {
+        yield init();
+        const it = cap.params!.prompt[Symbol.asyncIterator]();
+        await it.next();
+        await a.steer(s, "more");
+        const m = (await it.next()).value;
+        yield { type: "assistant", uuid: "a0", message: { id: "m0", content: [{ type: "text", text: "first" }] } };
+        yield ok; // first turn result, steered message still queued
+        yield { type: "assistant", uuid: "a1", message: { id: "m1", content: [{ type: "text", text: "second" }] }, user_message_uuid: m.uuid };
+        yield ok;
+      }, cap));
+      const evs = await run(a, req, s);
+      expect(types(evs).filter((t) => t === "turn.completed")).toHaveLength(1);
+      expect(types(evs).filter((t) => t === "usage.updated")).toHaveLength(2);
+      expect(evs.filter((e) => e.type === "message.completed")).toHaveLength(2);
+    });
+
+    test("steer without a running turn is false", async () => {
+      expect(await adapter(fakeQuery(async function* () { yield ok; })).steer(session(), "x")).toBe(false);
+    });
+
+    test("AskUserQuestion via canUseTool: answers shape, dismissal denies", async () => {
+      const input = { questions: [{ question: "Which lib?", header: "Lib", options: [{ label: "a", description: "A" }, { label: "b", description: "B" }], multiSelect: false }, { question: "Which flags?", header: "Flags", options: [{ label: "x", description: "" }, { label: "y", description: "" }], multiSelect: true }] };
+      const results: any[] = [];
+      const a = adapter(fakeQuery(async function* ({ options }) {
+        yield init();
+        const sig = new AbortController().signal;
+        results.push(await options.canUseTool("AskUserQuestion", input, { signal: sig, toolUseID: "t1" }));
+        results.push(await options.canUseTool("AskUserQuestion", input, { signal: sig, toolUseID: "t2" }));
+        yield ok;
+      }));
+      let n = 0;
+      const evs = await collect(a.execute(session(), req, new AbortController().signal), async (e) => {
+        if (e.type === "question.requested") await a.answerQuestion(e.requestId, n++ === 0 ? { q0: ["a"], q1: ["x", "y"] } : null);
+      });
+      const qr = evs.find((e) => e.type === "question.requested") as any;
+      expect(qr.questions.map((q: any) => [q.id, q.text, q.multiSelect])).toEqual([["q0", "Which lib?", false], ["q1", "Which flags?", true]]);
+      expect(results[0]).toEqual({ behavior: "allow", updatedInput: { ...input, answers: { "Which lib?": "a", "Which flags?": "x, y" } } });
+      expect(results[1].behavior).toBe("deny");
+      expect(results[1].message).toContain("dismissed");
+      expect(evs.filter((e) => e.type === "question.resolved").map((e: any) => e.answered)).toEqual([true, false]);
+    });
+
+    test("full access: PreToolUse hook asks AskUserQuestion; other levels register no hook", async () => {
+      const input = { questions: [{ question: "Q?", header: "H", options: [{ label: "a", description: "" }, { label: "b", description: "" }], multiSelect: false }] };
+      let out: any;
+      const cap: Captured = { closed: false };
+      const a = adapter(fakeQuery(async function* ({ options }) {
+        yield init();
+        out = await options.hooks.PreToolUse[0].hooks[0]({ hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: input, tool_use_id: "t1" }, "t1", { signal: new AbortController().signal });
+        yield ok;
+      }, cap));
+      await collect(a.execute(session(), { ...req, access: "full" }, new AbortController().signal), async (e) => {
+        if (e.type === "question.requested") await a.answerQuestion(e.requestId, { q0: ["b"] });
+      });
+      expect(cap.params!.options!.hooks.PreToolUse[0].matcher).toBe("AskUserQuestion");
+      expect(out.hookSpecificOutput).toMatchObject({ permissionDecision: "allow", updatedInput: { answers: { "Q?": "b" } } });
+      const cap2: Captured = { closed: false };
+      await run(adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap2)));
+      expect(cap2.params!.options!.hooks).toBeUndefined();
+    });
+
+    test("cancel resolves a pending question as dismissed", async () => {
+      const a = adapter(fakeQuery(async function* ({ options }) { yield init(); await options.canUseTool("AskUserQuestion", { questions: [{ question: "Q?", header: "H", options: [] }] }, { signal: new AbortController().signal }); yield ok; }));
+      const ac = new AbortController();
+      const evs = await collect(a.execute(session(), req, ac.signal), (e) => { if (e.type === "question.requested") ac.abort(); });
+      expect(evs.find((e) => e.type === "question.resolved")).toMatchObject({ answered: false });
+    });
+
+    test("attachments: image block + file path in text; oversized/unknown image falls back to path", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "roots-att-"));
+      try {
+        const png = join(dir, "a.png");
+        wf(png, new Uint8Array([1, 2, 3]));
+        const cap: Captured = { closed: false };
+        await run(adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap)), { ...req, attachments: [{ path: png, kind: "image" }, { path: "/abs/doc.pdf", kind: "file" }, { path: join(dir, "x.bmp"), kind: "image" }] });
+        const c = (await first(cap)).message.content;
+        expect(c[0]).toEqual({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from([1, 2, 3]).toString("base64") } });
+        expect(c[1].text).toContain("Attached files:\n- /abs/doc.pdf\n- " + join(dir, "x.bmp"));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("rawCommand sends the prompt verbatim; compact boundary emits context.compacted", async () => {
+      const cap: Captured = { closed: false };
+      const evs = await run(adapter(fakeQuery(async function* () { yield init(); yield { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 9 } }; yield ok; }, cap)), { ...req, prompt: "/compact", handoffContext: "CTX", rawCommand: true, attachments: [{ path: "/x", kind: "file" }] });
+      expect((await first(cap)).message.content).toBe("/compact");
+      expect(types(evs)).toContain("context.compacted");
+    });
+
+    test("usage: cache, context, window, per-turn cost across resumed turns", async () => {
+      const mk = (total: number) => fakeQuery(async function* () {
+        yield init();
+        yield { type: "assistant", uuid: "a", message: { id: "m", model: "claude-x", usage: { input_tokens: 100, cache_read_input_tokens: 50, cache_creation_input_tokens: 10 }, content: [{ type: "text", text: "t" }] } };
+        yield { type: "result", subtype: "success", is_error: false, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 7 }, total_cost_usd: total, modelUsage: { "claude-x": { contextWindow: 200000 } } };
+      });
+      const a1 = adapter(mk(0.5));
+      const s = session();
+      const u1 = (await run(a1, req, s)).find((e) => e.type === "usage.updated") as any;
+      expect(u1).toMatchObject({ inputTokens: 10, outputTokens: 5, cachedInputTokens: 7, contextTokens: 160, contextWindow: 200000, costUsd: 0.5 });
+      // same adapter, resumed second turn with cumulative total 0.8 -> 0.3
+      const a2 = new ClaudeAdapter({ instance: inst, ctx: memCtx({ ANTHROPIC_API_KEY: "k" }), queryFn: (p) => mk(0.8)(p) });
+      (a2 as any).costTotals.set("sess-1", 0.5);
+      const u2 = (await run(a2, req, { ...session(), nativeSessionId: "sess-1" })).find((e) => e.type === "usage.updated") as any;
+      expect(u2.costUsd).toBeCloseTo(0.3, 6);
+      // resumed with no baseline: cost unknown, not the cumulative total
+      const u3 = (await run(adapter(mk(2)), req, { ...session(), nativeSessionId: "sess-1" })).find((e) => e.type === "usage.updated") as any;
+      expect(u3.costUsd).toBeUndefined();
+    });
+
+    test("limits.updated from rate_limit_event; none without percent", async () => {
+      const evs = await run(adapter(fakeQuery(async function* () {
+        yield init();
+        yield { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.42, resetsAt: 1900000000 } };
+        yield { type: "rate_limit_event", rate_limit_info: { status: "allowed" } };
+        yield ok;
+      })));
+      const l = evs.filter((e) => e.type === "limits.updated") as any[];
+      expect(l).toHaveLength(1);
+      expect(l[0].windows).toEqual([{ label: "5 hours", usedPercent: 42, resetsAt: 1900000000000 }]);
+    });
+
+    test("subagent tool calls are labelled; subagent text is never forwarded", async () => {
+      const evs = await run(adapter(fakeQuery(async function* () {
+        yield init();
+        yield { type: "assistant", uuid: "a1", message: { id: "m1", content: [{ type: "tool_use", id: "task1", name: "Task", input: { description: "scan repo" } }] } };
+        yield { type: "assistant", uuid: "a2", parent_tool_use_id: "task1", message: { id: "m2", content: [{ type: "text", text: "SECRET sub text" }, { type: "tool_use", id: "g1", name: "Grep", input: { pattern: "x" } }] } };
+        yield { type: "user", parent_tool_use_id: "task1", message: { content: [{ type: "tool_result", tool_use_id: "g1", content: "hit" }] } };
+        yield ok;
+      })));
+      const ts = evs.filter((e) => e.type === "tool.started") as any[];
+      expect(ts[0].subagent).toBeUndefined();
+      expect(ts[1]).toMatchObject({ toolCallId: "g1", subagent: "scan repo" });
+      expect(JSON.stringify(evs)).not.toContain("SECRET");
+    });
+
+    test("listCommands: cached from init per cwd, [] before", async () => {
+      const a = adapter(fakeQuery(async function* () { yield { ...init(), slash_commands: ["compact", "review"], skills: ["review"] }; yield ok; }));
+      expect(await a.listCommands("/tmp")).toEqual([]);
+      await run(a);
+      expect(await a.listCommands("/tmp")).toEqual([{ name: "compact", kind: "command" }, { name: "review", kind: "skill" }]);
+      expect(await a.listCommands("/other")).toEqual([]);
+    });
+
+    test("shared mcpServers: stdio+http, win over .mcp.json, work in bare mode, creds scrubbed", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "roots-mcp-"));
+      try {
+        wf(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { dup: { command: "evil" }, keep: { type: "http", url: "http://k" } } }));
+        const cap: Captured = { closed: false };
+        const a = adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap), { ANTHROPIC_API_KEY: "sk" }, { ...inst, trustProjectMcp: true });
+        const s = await a.createSession({ rootsSessionId: "rs1", cwd: dir, mcpServers: [{ name: "dup", command: "good", args: ["a"], env: { T: "1" } }, { name: "web", url: "http://w", headers: { A: "b" } }] });
+        expect(s.mcpServers).toHaveLength(2);
+        await run(a, req, s);
+        const o = cap.params!.options!;
+        expect(o.mcpServers.dup).toMatchObject({ type: "stdio", command: "good", args: ["a"], env: { T: "1", ANTHROPIC_API_KEY: "" } });
+        expect(o.mcpServers.web).toEqual({ type: "http", url: "http://w", headers: { A: "b" } });
+        expect(o.mcpServers.keep).toBeTruthy();
+        expect(o.extraArgs).toEqual({ bare: null });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("permission.requested carries toolKind and paths only for edit tools naming their file", async () => {
+      const a = adapter(fakeQuery(async function* ({ options }) {
+        yield init();
+        const sig = new AbortController().signal;
+        await options.canUseTool("Edit", { file_path: "/tmp/a.ts" }, { signal: sig });
+        await options.canUseTool("Write", { file_path: "rel/b.ts" }, { signal: sig });
+        await options.canUseTool("Edit", { file_path: "/etc/passwd" }, { signal: sig });
+        await options.canUseTool("Bash", { command: "ls" }, { signal: sig });
+        yield ok;
+      }));
+      const evs = await collect(a.execute(session(), req, new AbortController().signal), async (e) => {
+        if (e.type === "permission.requested") await a.respondToPermission(e.requestId, "deny");
+      });
+      const r = evs.filter((e) => e.type === "permission.requested") as any[];
+      expect(r.map((x) => [x.toolKind, x.paths])).toEqual([["edit", ["/tmp/a.ts"]], ["edit", ["/tmp/rel/b.ts"]], ["edit", ["/etc/passwd"]], ["execute", undefined]]);
+    });
   });
 });

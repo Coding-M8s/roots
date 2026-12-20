@@ -25,42 +25,120 @@
  *    Docs: "Your app must refresh the OAuth token. With the env_key setup, restart app-server with the renewed
  *    ACCESS_TOKEN, then resume the saved thread." Preview limits (store:false/stream:true, no tool_search,
  *    no WebSockets) are handled by Codex itself under these overrides.
- *  - approvalPolicy "on-request" + sandbox "workspace-write"; approvals are never
- *    auto-accepted.
+ *  - Access level (default "ask", unknown values fall back to "ask") picks sandbox + approvalPolicy + approvalsReviewer
+ *    on thread/start, thread/resume and every turn/start. Approvals are never auto-accepted by this adapter.
+ *  - MCP servers from Roots go through the JSON-RPC `config` param, never argv, so secret values stay off the process list.
  */
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { checkAuthAllowed } from "../../core/compliance.ts";
 import { SiwcAuth, clientIdMissingDetail } from "../../core/siwc.ts";
 import type {
   AgentAdapter,
+  AccessLevel,
   AgentAvailability,
   AgentCapabilities,
+  AgentCommand,
   AgentEvent,
   AgentEventBody,
   AgentInstanceConfig,
   AgentRequest,
+  AgentQuestion,
   AgentSession,
+  Attachment,
   AuthMethodSpec,
   AuthStatus,
   DriverContext,
   ExecutionMode,
   ModelInfo,
   PermissionDecision,
+  LimitWindow,
   PermissionOption,
+  QuestionAnswers,
   SessionOptions,
+  SharedMcpServer,
 } from "../../core/types.ts";
 import { spawnTransport, type AcpTransport } from "../acp/client.ts";
 import { AsyncQueue, detectExecutable, findExecutable } from "../util.ts";
+import { elicitationQuestions } from "../elicitation.ts";
 import { JsonRpcPeer, type JsonRpcId } from "./rpc.ts";
 
 const LOCAL_KINDS = new Set(["local", "ollama", "lmstudio", "llamacpp", "llama.cpp"]);
 const PROVIDER_ID = "roots";
-const APPROVAL_POLICY = "on-request" as const;
-const SANDBOX = "workspace-write" as const;
-/** Approvals go to the Roots user, never to a reviewer set in the user's Codex config (e.g. auto_review). */
-const APPROVALS_REVIEWER = "user" as const;
+
+export interface CodexAccess {
+  sandbox: "read-only" | "workspace-write" | "danger-full-access";
+  approvalPolicy: "on-request" | "never";
+  /** Always set explicitly, so a reviewer in the user's own Codex config can never take over. */
+  approvalsReviewer: "user" | "auto_review";
+  sandboxPolicy: Record<string, unknown>;
+}
+/** Access level -> Codex settings. Anything unknown is "ask". */
+export function codexAccess(level: AccessLevel | string | undefined): CodexAccess {
+  const ws = { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false };
+  switch (level) {
+    case "edits": return { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: ws };
+    case "auto": return { sandbox: "workspace-write", approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandboxPolicy: ws };
+    case "full": return { sandbox: "danger-full-access", approvalPolicy: "never", approvalsReviewer: "user", sandboxPolicy: { type: "dangerFullAccess" } };
+    default: return { sandbox: "read-only", approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: { type: "readOnly", networkAccess: false } };
+  }
+}
+
+/** Roots shared MCP servers -> Codex `config.mcp_servers`. Values go over JSON-RPC, never argv. */
+export function mcpConfig(list: SharedMcpServer[] | undefined): Record<string, unknown> | undefined {
+  if (!list?.length) return undefined;
+  const mcp_servers: Record<string, unknown> = {};
+  for (const s of list) mcp_servers[s.name] = "command" in s ? { command: s.command, args: s.args, env: s.env } : { url: s.url, http_headers: s.headers };
+  return { mcp_servers };
+}
+
+const LOCAL_IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+/** Turn input: images as localImage items, every other attachment as an absolute path in the text. */
+export function buildInput(text: string, attachments: Attachment[] | undefined): any[] {
+  const images = (attachments ?? []).filter((a) => a.kind === "image" && LOCAL_IMAGE_EXT.has(extname(a.path).toLowerCase()));
+  const files = (attachments ?? []).filter((a) => !images.includes(a));
+  const full = files.length ? `${text}\n\nAttached files:\n${files.map((f) => `- ${f.path}`).join("\n")}` : text;
+  return [{ type: "text", text: full, text_elements: [] }, ...images.map((a) => ({ type: "localImage", path: a.path }))];
+}
+
+function windowLabel(mins: number | null | undefined): string {
+  if (!mins) return "Plan limit";
+  if (mins === 300) return "5 hours";
+  if (mins === 10080) return "Weekly";
+  if (mins % 1440 === 0) return `${mins / 1440} days`;
+  if (mins % 60 === 0) return `${mins / 60} hours`;
+  return `${mins} minutes`;
+}
+/** account/rateLimits/updated -> windows. Undefined when no window carries a percent. */
+export function codexLimitWindows(snapshot: any): LimitWindow[] | undefined {
+  const out: LimitWindow[] = [];
+  for (const w of [snapshot?.primary, snapshot?.secondary]) {
+    if (!w || typeof w.usedPercent !== "number") continue;
+    out.push({ label: windowLabel(w.windowDurationMins), usedPercent: w.usedPercent, ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt } : {}) });
+  }
+  return out.length ? out : undefined;
+}
+
+/** What an item/permissions/requestApproval asks for, one line per grant, exactly as requested. */
+export function describePermissions(p: any): string {
+  const lines: string[] = [];
+  if (p?.network) lines.push(`Network access: ${p.network.enabled === false ? "disabled" : "enabled"}`);
+  const fs = p?.fileSystem;
+  if (fs?.read?.length) lines.push(`Read: ${fs.read.join(", ")}`);
+  if (fs?.write?.length) lines.push(`Write: ${fs.write.join(", ")}`);
+  for (const e of fs?.entries ?? []) {
+    const path = e.path?.type === "path" ? e.path.path : e.path?.type === "glob_pattern" ? e.path.pattern : e.path?.value?.kind ? `${e.path.value.kind}${e.path.value.subpath ? `/${e.path.value.subpath}` : ""}` : "?";
+    lines.push(`${e.access === "write" ? "Write" : e.access === "deny" ? "Deny" : "Read"} (entry): ${path}`);
+  }
+  return lines.join("\n");
+}
+/** Only what was requested, nothing more. */
+export function grantedFrom(p: any): Record<string, unknown> {
+  return { ...(p?.network ? { network: p.network } : {}), ...(p?.fileSystem ? { fileSystem: p.fileSystem } : {}) };
+}
+
+export { elicitationQuestions };
 
 export function isLocalProvider(instance: AgentInstanceConfig): boolean {
   return LOCAL_KINDS.has((instance.provider?.kind ?? "").toLowerCase());
@@ -206,7 +284,7 @@ function itemFiles(item: any): string[] | undefined {
   return files.length ? files : undefined;
 }
 
-export function mapCodexNotification(method: string, params: any): CodexMapResult {
+export function mapCodexNotification(method: string, params: any, subagent?: string): CodexMapResult {
   const events: CodexMapped[] = [];
   switch (method) {
     case "item/agentMessage/delta":
@@ -222,7 +300,7 @@ export function mapCodexNotification(method: string, params: any): CodexMapResul
       const t = itemTool(params.item);
       if (t) {
         events.push({
-          body: { type: "tool.started", toolCallId: params.item.id, kind: t.kind, title: t.title, input: t.input },
+          body: { type: "tool.started", toolCallId: params.item.id, kind: t.kind, title: t.title, input: t.input, ...(subagent ? { subagent } : {}) },
           meta: { itemId: params.item.id, itemType: params.item.type },
         });
       }
@@ -230,7 +308,9 @@ export function mapCodexNotification(method: string, params: any): CodexMapResul
     }
     case "item/completed": {
       const item = params.item;
-      if (item?.type === "agentMessage") {
+      if (item?.type === "contextCompaction") {
+        events.push({ body: { type: "context.compacted" }, meta: { itemId: item.id } });
+      } else if (item?.type === "agentMessage") {
         events.push({ body: { type: "message.completed", messageId: item.id, text: item.text ?? "" }, meta: { itemId: item.id, phase: item.phase ?? undefined } });
       } else if (itemTool(item)) {
         const failed = item.status === "failed" || item.status === "declined";
@@ -242,11 +322,25 @@ export function mapCodexNotification(method: string, params: any): CodexMapResul
       break;
     }
     case "thread/tokenUsage/updated": {
+      // total = the thread so far (tokens), last = the latest model call (what is in context now). costUsd stays unknown.
       const t = params.tokenUsage?.total;
+      const l = params.tokenUsage?.last;
       events.push({
-        body: { type: "usage.updated", inputTokens: t?.inputTokens, outputTokens: t?.outputTokens },
-        meta: { last: params.tokenUsage?.last, contextWindow: params.tokenUsage?.modelContextWindow },
+        body: {
+          type: "usage.updated",
+          inputTokens: t?.inputTokens,
+          outputTokens: t?.outputTokens,
+          cachedInputTokens: t?.cachedInputTokens,
+          contextTokens: typeof l?.totalTokens === "number" ? l.totalTokens : undefined,
+          contextWindow: typeof params.tokenUsage?.modelContextWindow === "number" ? params.tokenUsage.modelContextWindow : undefined,
+        },
+        meta: { last: l },
       });
+      break;
+    }
+    case "account/rateLimits/updated": {
+      const windows = codexLimitWindows(params?.rateLimits);
+      if (windows) events.push({ body: { type: "limits.updated", windows } });
       break;
     }
     case "turn/plan/updated":
@@ -319,7 +413,18 @@ interface TurnState {
   turnId?: string;
   queue: AsyncQueue<TurnItem>;
   done: boolean;
-  pending: Map<string, { rpcId: JsonRpcId; legacy: boolean }>;
+  cwd: string;
+  pending: Map<string, { rpcId: JsonRpcId; legacy: boolean; perms?: unknown }>;
+  /** Open questions: `reply(null)` dismisses (decline for forms), `cancel` is used when the turn ends under them. */
+  questions: Map<string, { rpcId: JsonRpcId; reply: (a: QuestionAnswers | null) => unknown; cancel: unknown }>;
+  /** Files each fileChange item lists, for permission.requested paths. */
+  itemPaths: Map<string, string[]>;
+  sawCompactionItem?: boolean;
+  /** Thread totals when this turn began: the server reports totals, Roots counts per turn. */
+  usageBase?: { input: number; output: number; cached: number };
+  /** This turn is a /compact: it may end without a turn/completed we can see. */
+  compacting?: boolean;
+  compactTimer?: ReturnType<typeof setTimeout>;
 }
 type TurnItem = { kind: "event"; ev: CodexMapped } | { kind: "terminal"; t: NonNullable<CodexMapResult["terminal"]> };
 
@@ -338,6 +443,10 @@ export class CodexAdapter implements AgentAdapter {
   private connecting: Promise<JsonRpcPeer> | null = null;
   private turns = new Map<string, TurnState>();
   private pendingOwner = new Map<string, TurnState>();
+  private questionOwner = new Map<string, TurnState>();
+  /** Subagent thread id -> the turn it works for and its label. Their traffic only shows as labelled tool calls. */
+  private children = new Map<string, { owner: TurnState; label: string }>();
+  private skills = new Map<string, AgentCommand[]>();
 
   constructor(private o: CodexAdapterOptions) {
     this.instanceId = o.instance.id;
@@ -384,7 +493,11 @@ export class CodexAdapter implements AgentAdapter {
       permissions: true,
       cancel: true,
       mcp: true,
-      images: false,
+      images: true,
+      accessLevels: ["ask", "edits", "auto", "full"],
+      accessEnforcedBy: "agent",
+      steer: true,
+      compact: true,
       extensions: { appServer: true },
     };
   }
@@ -569,12 +682,15 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   private threadParams(options: SessionOptions) {
+    const a = codexAccess(options.access);
+    const config = mcpConfig(options.mcpServers);
     return {
       cwd: options.cwd,
       model: options.modelId ?? this.o.instance.provider?.model ?? undefined,
-      approvalPolicy: APPROVAL_POLICY,
-      approvalsReviewer: APPROVALS_REVIEWER,
-      sandbox: SANDBOX,
+      approvalPolicy: a.approvalPolicy,
+      approvalsReviewer: a.approvalsReviewer,
+      sandbox: a.sandbox,
+      ...(config ? { config } : {}),
     };
   }
 
@@ -599,6 +715,8 @@ export class CodexAdapter implements AgentAdapter {
       nativeSessionId: threadId,
       cwd: options.cwd,
       modelId: options.modelId ?? model,
+      mcpServers: options.mcpServers,
+      native: { access: options.access },
     };
   }
 
@@ -614,21 +732,68 @@ export class CodexAdapter implements AgentAdapter {
 
   private onNotification(method: string, params: any): void {
     const threadId: string | undefined = params?.threadId ?? params?.turn?.threadId;
-    const t = threadId ? this.turns.get(threadId) : undefined;
+    let t = threadId ? this.turns.get(threadId) : undefined;
+    if (!t && threadId) {
+      // A subagent's thread: only its tool calls are shown (labelled); its text, usage and turn lifecycle never reach the parent.
+      const child = this.children.get(threadId);
+      if (child && !child.owner.done && (method === "item/started" || method === "item/completed") && itemTool(params?.item)) {
+        for (const ev of mapCodexNotification(method, params, child.label).events) child.owner.queue.push({ kind: "event", ev });
+      }
+      return;
+    }
     if (!t || t.done) return;
     const turnId: string | undefined = params?.turnId ?? params?.turn?.id;
     if (turnId) {
       if (!t.turnId) t.turnId = turnId;
       else if (t.turnId !== turnId) return; // another turn's traffic
     }
+    if (method === "item/started" || method === "item/completed") this.trackItem(t, params.item);
+    if (method === "item/fileChange/patchUpdated" && params.itemId && Array.isArray(params.changes)) t.itemPaths.set(params.itemId, params.changes.map((c: any) => String(c.path)));
+    if (method === "item/started" && params.item?.type === "contextCompaction") t.sawCompactionItem = true;
+    // Deprecated twin of the contextCompaction item: only used when the item never showed up.
+    if (method === "thread/compacted" && !t.sawCompactionItem) t.queue.push({ kind: "event", ev: { body: { type: "context.compacted" } } });
+    if ((method === "thread/compacted" || (method === "item/completed" && params.item?.type === "contextCompaction")) && !t.compactTimer) {
+      // A /compact turn should end with turn/completed; do not hang if the server never sends it.
+      if (t.compacting) t.compactTimer = setTimeout(() => this.finishTurn(t!, { kind: "completed" }), 10000);
+    }
     const res = mapCodexNotification(method, params);
+    if (method === "thread/tokenUsage/updated") for (const ev of res.events) this.perTurnUsage(t, ev.body, params.tokenUsage?.last);
     for (const ev of res.events) t.queue.push({ kind: "event", ev });
     if (res.terminal) this.finishTurn(t, res.terminal);
+  }
+
+  /** Turn the thread totals in a usage event into this turn's tokens. */
+  private perTurnUsage(t: TurnState, body: AgentEventBody, last: any): void {
+    if (body.type !== "usage.updated") return;
+    const { inputTokens: i = 0, outputTokens: o = 0, cachedInputTokens: c = 0 } = body;
+    // The first report of a turn covers one model call (`last`), so the rest of the total is older turns.
+    t.usageBase ??= last ? { input: i - (last.inputTokens ?? 0), output: o - (last.outputTokens ?? 0), cached: c - (last.cachedInputTokens ?? 0) } : { input: 0, output: 0, cached: 0 };
+    if (body.inputTokens !== undefined) body.inputTokens = Math.max(0, i - t.usageBase.input);
+    if (body.outputTokens !== undefined) body.outputTokens = Math.max(0, o - t.usageBase.output);
+    if (body.cachedInputTokens !== undefined) body.cachedInputTokens = Math.max(0, c - t.usageBase.cached);
+  }
+
+  private trackItem(t: TurnState, item: any): void {
+    if (!item) return;
+    if (item.type === "fileChange" && item.id && Array.isArray(item.changes)) t.itemPaths.set(item.id, item.changes.map((c: any) => String(c.path)));
+    if (item.type === "subAgentActivity" && item.agentThreadId) this.children.set(item.agentThreadId, { owner: t, label: String(item.agentPath || "subagent").slice(-80) });
+    if (item.type === "collabAgentToolCall" && Array.isArray(item.receiverThreadIds)) {
+      for (const id of item.receiverThreadIds) if (!this.children.has(id)) this.children.set(id, { owner: t, label: String(item.prompt ?? item.tool ?? "subagent").replace(/\s+/g, " ").slice(0, 60) });
+    }
   }
 
   private finishTurn(t: TurnState, terminal: NonNullable<CodexMapResult["terminal"]>): void {
     if (t.done) return;
     t.done = true;
+    clearTimeout(t.compactTimer);
+    // Open questions die with the turn: answer the server so nothing stays parked.
+    for (const [rid, q] of [...t.questions]) {
+      t.questions.delete(rid);
+      this.questionOwner.delete(rid);
+      void this.peer?.respond(q.rpcId, q.cancel).catch(() => {});
+      t.queue.push({ kind: "event", ev: { body: { type: "question.resolved", requestId: rid, answered: false } } });
+    }
+    for (const [id, c] of this.children) if (c.owner === t) this.children.delete(id);
     t.queue.push({ kind: "terminal", t: terminal });
   }
 
@@ -639,12 +804,20 @@ export class CodexAdapter implements AgentAdapter {
         : method === "execCommandApproval" || method === "applyPatchApproval"
           ? "legacy"
           : null;
+    const threadId: string | undefined = params?.threadId ?? params?.conversationId;
+    let t = threadId ? this.turns.get(threadId) : undefined;
+    let subagent: string | undefined;
+    if (!t && threadId) {
+      const child = this.children.get(threadId);
+      if (child && !child.owner.done) { t = child.owner; subagent = child.label; }
+    }
+    if (method === "item/tool/requestUserInput") return this.onUserInput(peer, id, t, params);
+    if (method === "mcpServer/elicitation/request") return this.onElicitation(peer, id, t, params);
+    if (method === "item/permissions/requestApproval") return this.onPermissions(peer, id, t, params, subagent);
     if (!kind) {
       void peer.respondError(id, -32601, `Roots does not handle server request "${method}"`);
       return;
     }
-    const threadId: string | undefined = params?.threadId ?? params?.conversationId;
-    const t = threadId ? this.turns.get(threadId) : undefined;
     const deny = () => peer.respond(id, kind === "v2" ? { decision: "decline" } : { decision: legacyDecision("decline") });
     if (!t || t.done) {
       void deny();
@@ -656,45 +829,175 @@ export class CodexAdapter implements AgentAdapter {
     let title: string;
     let detail: string | undefined;
     let toolCallId: string | undefined;
+    let toolKind: "edit" | "execute";
+    let paths: string[] | undefined;
     if (method === "item/commandExecution/requestApproval") {
       title = params.command ? `Run command: ${params.command}` : "Run command";
       detail = [params.reason, params.cwd ? `cwd: ${params.cwd}` : null].filter(Boolean).join("\n") || undefined;
       toolCallId = params.itemId;
+      toolKind = "execute";
     } else if (method === "item/fileChange/requestApproval") {
       title = "Apply file changes";
       detail = params.reason ?? (params.grantRoot ? `Write access under ${params.grantRoot}` : undefined);
       toolCallId = params.itemId;
+      toolKind = "edit";
+      // Only a plain patch lists every file it touches; a grantRoot or a reason for extra access means more than the list.
+      const listed = t.itemPaths.get(params.itemId);
+      if (!params.grantRoot && !params.reason && listed?.length) paths = listed.map((f) => (isAbsolute(f) ? f : resolvePath(t.cwd, f)));
     } else if (method === "execCommandApproval") {
       title = `Run command: ${(params.command ?? []).join(" ")}`;
       detail = [params.reason, params.cwd ? `cwd: ${params.cwd}` : null].filter(Boolean).join("\n") || undefined;
       toolCallId = params.callId;
+      toolKind = "execute";
     } else {
-      title = `Apply patch to ${Object.keys(params.fileChanges ?? {}).length} file(s)`;
+      const files = Object.keys(params.fileChanges ?? {});
+      title = `Apply patch to ${files.length} file(s)`;
       detail = params.reason ?? undefined;
       toolCallId = params.callId;
+      toolKind = "edit";
+      if (!params.grantRoot && !params.reason && files.length) paths = files.map((f) => (isAbsolute(f) ? f : resolvePath(t.cwd, f)));
     }
     t.queue.push({
       kind: "event",
       ev: {
-        body: { type: "permission.requested", requestId, toolCallId, title, detail, options: approvalOptions() },
+        body: { type: "permission.requested", requestId, toolCallId, title, detail, options: approvalOptions(), toolKind, paths, ...(subagent ? { subagent } : {}) },
         meta: { rpcId: id, method, itemId: toolCallId },
       },
     });
+  }
+
+  private openQuestion(t: TurnState | undefined, id: JsonRpcId, peer: JsonRpcPeer, q: { title?: string; questions: AgentQuestion[]; reply: (a: QuestionAnswers | null) => unknown; cancel: unknown }): void {
+    if (!t || t.done) {
+      void peer.respond(id, q.cancel).catch(() => {});
+      return;
+    }
+    const requestId = String(id);
+    t.questions.set(requestId, { rpcId: id, reply: q.reply, cancel: q.cancel });
+    this.questionOwner.set(requestId, t);
+    t.queue.push({ kind: "event", ev: { body: { type: "question.requested", requestId, title: q.title, questions: q.questions }, meta: { rpcId: id } } });
+  }
+
+  /** item/tool/requestUserInput */
+  private onUserInput(peer: JsonRpcPeer, id: JsonRpcId, t: TurnState | undefined, params: any): void {
+    const qs: any[] = Array.isArray(params?.questions) ? params.questions : [];
+    const questions: AgentQuestion[] = qs.map((q) => ({
+      id: String(q.id),
+      text: String(q.question ?? ""),
+      header: typeof q.header === "string" ? q.header : undefined,
+      options: (Array.isArray(q.options) ? q.options : []).map((o: any) => ({ label: String(o.label), description: o.description || undefined })),
+      allowText: !!q.isOther || !Array.isArray(q.options) || q.options.length === 0,
+      secret: !!q.isSecret,
+    }));
+    const empty = { answers: {} };
+    this.openQuestion(t, id, peer, {
+      questions,
+      cancel: empty,
+      reply: (a) => (a ? { answers: Object.fromEntries(Object.entries(a).map(([k, v]) => [k, { answers: v }])) } : empty),
+    });
+  }
+
+  /** mcpServer/elicitation/request: form -> typed questions, url -> show the URL, never open it. */
+  private onElicitation(peer: JsonRpcPeer, id: JsonRpcId, t: TurnState | undefined, params: any): void {
+    const cancel = { action: "cancel", content: null, _meta: null };
+    const title = `${params?.serverName ?? "MCP server"}: ${params?.message ?? ""}`.trim();
+    if (params?.mode === "form") {
+      const set = elicitationQuestions(params.requestedSchema);
+      if (!set.questions.length) return void peer.respond(id, { action: "decline", content: null, _meta: null }).catch(() => {});
+      this.openQuestion(t, id, peer, { title, questions: set.questions, cancel, reply: (a) => (a ? { action: "accept", content: set.content(a), _meta: null } : { action: "decline", content: null, _meta: null }) });
+    } else if (params?.mode === "url" && typeof params.url === "string") {
+      this.openQuestion(t, id, peer, {
+        title,
+        questions: [{ id: "url", text: `${params.message ?? "Open this URL"}\n${params.url}`, options: [{ label: "I opened it" }, { label: "Decline" }], allowText: false }],
+        cancel,
+        reply: (a) => (a?.url?.[0] === "I opened it" ? { action: "accept", content: null, _meta: null } : { action: "decline", content: null, _meta: null }),
+      });
+    } else {
+      void peer.respond(id, { action: "decline", content: null, _meta: null }).catch(() => {});
+    }
+  }
+
+  /** item/permissions/requestApproval */
+  private onPermissions(peer: JsonRpcPeer, id: JsonRpcId, t: TurnState | undefined, params: any, subagent?: string): void {
+    if (!t || t.done) return void peer.respond(id, { permissions: {}, scope: "turn" }).catch(() => {});
+    const requestId = String(id);
+    t.pending.set(requestId, { rpcId: id, legacy: false, perms: grantedFrom(params?.permissions) });
+    this.pendingOwner.set(requestId, t);
+    const lines = describePermissions(params?.permissions);
+    t.queue.push({
+      kind: "event",
+      ev: {
+        body: {
+          type: "permission.requested",
+          requestId,
+          toolCallId: params?.itemId,
+          title: "Grant extra access",
+          detail: [params?.reason, lines].filter(Boolean).join("\n") || undefined,
+          options: [
+            { id: "turn", label: "Allow once", decision: "allow_once" },
+            { id: "session", label: "Allow for this session", decision: "allow_always" },
+            { id: "decline", label: "Deny", decision: "deny" },
+          ],
+          toolKind: "other",
+          ...(subagent ? { subagent } : {}),
+        },
+        meta: { rpcId: id, method: "item/permissions/requestApproval", itemId: params?.itemId },
+      },
+    });
+  }
+
+  async answerQuestion(requestId: string, answers: QuestionAnswers | null): Promise<void> {
+    const owner = this.questionOwner.get(requestId);
+    const q = owner?.questions.get(requestId);
+    if (!owner || !q || !this.peer) throw new Error(`no pending question ${requestId}`);
+    owner.questions.delete(requestId);
+    this.questionOwner.delete(requestId);
+    await this.peer.respond(q.rpcId, q.reply(answers));
+    owner.queue.push({ kind: "event", ev: { body: { type: "question.resolved", requestId, answered: !!answers } } });
   }
 
   async respondToPermission(requestId: string, optionId: string): Promise<void> {
     const owner = this.pendingOwner.get(requestId);
     const p = owner?.pending.get(requestId);
     if (!owner || !p || !this.peer) throw new Error(`no pending permission request ${requestId}`);
-    const known = approvalOptions().find((o) => o.id === optionId);
-    const id = known ? known.id : "decline"; // unknown option never approves
     owner.pending.delete(requestId);
     this.pendingOwner.delete(requestId);
+    if (p.perms !== undefined) {
+      const known = ["turn", "session", "decline"].includes(optionId) ? optionId : "decline"; // unknown option never grants
+      await this.peer.respond(p.rpcId, known === "decline" ? { permissions: {}, scope: "turn" } : { permissions: p.perms, scope: known });
+      owner.queue.push({ kind: "event", ev: { body: { type: "permission.resolved", requestId, decision: known === "turn" ? "allow_once" : known === "session" ? "allow_always" : "deny", optionId: known } } });
+      return;
+    }
+    const known = approvalOptions().find((o) => o.id === optionId);
+    const id = known ? known.id : "decline"; // unknown option never approves
     await this.peer.respond(p.rpcId, { decision: p.legacy ? legacyDecision(id) : id });
     owner.queue.push({
       kind: "event",
       ev: { body: { type: "permission.resolved", requestId, decision: known?.decision ?? "deny", optionId: id } },
     });
+  }
+
+  async steer(session: AgentSession, text: string, attachments?: Attachment[]): Promise<boolean> {
+    const t = this.turns.get(session.nativeSessionId);
+    if (!t || t.done || !t.turnId || !this.peer) return false;
+    try {
+      await this.peer.request("turn/steer", { threadId: t.threadId, expectedTurnId: t.turnId, input: buildInput(text, attachments) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Skills from skills/list when the server already runs; never starts it. Cached per cwd. */
+  async listCommands(cwd: string): Promise<AgentCommand[]> {
+    if (this.peer && !this.peer.isClosed) {
+      try {
+        const res: any = await this.peer.request("skills/list", { cwds: [cwd] });
+        const entry = (res?.data ?? []).find((e: any) => e.cwd === cwd) ?? res?.data?.[0];
+        const cmds: AgentCommand[] = (entry?.skills ?? []).filter((x: any) => x.enabled !== false).map((x: any) => ({ name: String(x.name), description: x.shortDescription || x.description || undefined, kind: "skill" as const }));
+        this.skills.set(cwd, cmds);
+      } catch {}
+    }
+    return this.skills.get(cwd) ?? [];
   }
 
   // ---- execute ------------------------------------------------------------
@@ -731,9 +1034,12 @@ export class CodexAdapter implements AgentAdapter {
       return;
     }
 
+    const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
     if (this.expectation(gate.method) === "siwc" && !this.liveThreads.has(session.nativeSessionId)) {
       try {
-        await peer.request("thread/resume", { threadId: session.nativeSessionId, cwd: session.cwd, approvalPolicy: APPROVAL_POLICY, approvalsReviewer: APPROVALS_REVIEWER, sandbox: SANDBOX, excludeTurns: true });
+        const ra = codexAccess(access);
+        const config = mcpConfig(session.mcpServers);
+        await peer.request("thread/resume", { threadId: session.nativeSessionId, cwd: session.cwd, approvalPolicy: ra.approvalPolicy, approvalsReviewer: ra.approvalsReviewer, sandbox: ra.sandbox, ...(config ? { config } : {}), excludeTurns: true });
         this.liveThreads.add(session.nativeSessionId);
       } catch (e) {
         yield wrap({ type: "execution.error", message: `Could not resume the thread after renewing the ChatGPT token: ${errMsg(e)}`, recoverable: true });
@@ -741,7 +1047,7 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
 
-    const state: TurnState = { threadId: session.nativeSessionId, queue: new AsyncQueue(), done: false, pending: new Map() };
+    const state: TurnState = { threadId: session.nativeSessionId, queue: new AsyncQueue(), done: false, cwd: session.cwd, pending: new Map(), questions: new Map(), itemPaths: new Map() };
     this.turns.set(state.threadId, state);
     let aborted = false;
     let interruptTimer: ReturnType<typeof setTimeout> | undefined;
@@ -752,9 +1058,16 @@ export class CodexAdapter implements AgentAdapter {
       for (const [rid, p] of [...state.pending]) {
         state.pending.delete(rid);
         this.pendingOwner.delete(rid);
-        await peer.respond(p.rpcId, { decision: p.legacy ? legacyDecision("cancel") : "cancel" }).catch(() => {});
+        await peer.respond(p.rpcId, p.perms !== undefined ? { permissions: {}, scope: "turn" } : { decision: p.legacy ? legacyDecision("cancel") : "cancel" }).catch(() => {});
       }
-      const tid = await turnIdReady.promise;
+      // Pending questions are cancelled too, so the server is not left waiting on the user.
+      for (const [rid, q] of [...state.questions]) {
+        state.questions.delete(rid);
+        this.questionOwner.delete(rid);
+        await peer.respond(q.rpcId, q.cancel).catch(() => {});
+        state.queue.push({ kind: "event", ev: { body: { type: "question.resolved", requestId: rid, answered: false } } });
+      }
+      const tid = (await turnIdReady.promise) ?? state.turnId;
       if (tid) await peer.request("turn/interrupt", { threadId: state.threadId, turnId: tid }).catch(() => {});
       // Safety net if the server never confirms the interrupt.
       interruptTimer = setTimeout(() => this.finishTurn(state, { kind: "cancelled" }), 15000);
@@ -764,24 +1077,34 @@ export class CodexAdapter implements AgentAdapter {
     if (signal.aborted) queueMicrotask(onAbort);
     else signal.addEventListener("abort", onAbort, { once: true });
 
-    const text = request.handoffContext ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
-    peer
-      .request("turn/start", {
-        threadId: state.threadId,
-        input: [{ type: "text", text, text_elements: [] }],
-        model: session.modelId ?? undefined,
-        approvalsReviewer: APPROVALS_REVIEWER,
-      })
-      .then(
-        (res: any) => {
-          if (!state.turnId) state.turnId = res?.turn?.id;
-          turnIdReady.resolve(state.turnId);
-        },
-        (err) => {
-          turnIdReady.resolve(undefined);
-          this.finishTurn(state, { kind: "error", message: errMsg(err), recoverable: true });
-        },
-      );
+    // A raw command goes verbatim. "/compact" is not a model prompt: it has its own request.
+    const raw = request.rawCommand === true;
+    const text = request.handoffContext && !raw ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
+    const acc = codexAccess(access);
+    const started = (res: any) => {
+      if (!state.turnId) state.turnId = res?.turn?.id;
+      turnIdReady.resolve(state.turnId);
+    };
+    const failed = (err: unknown) => {
+      turnIdReady.resolve(undefined);
+      this.finishTurn(state, { kind: "error", message: errMsg(err), recoverable: true });
+    };
+    if (raw && request.prompt.trim() === "/compact") {
+      state.compacting = true;
+      peer.request("thread/compact/start", { threadId: state.threadId }).then((res: any) => started(res), failed);
+    } else {
+      peer
+        .request("turn/start", {
+          threadId: state.threadId,
+          input: raw ? [{ type: "text", text, text_elements: [] }] : buildInput(text, request.attachments),
+          model: session.modelId ?? undefined,
+          // Every turn carries the access level, so a change applies to the next turn.
+          approvalPolicy: acc.approvalPolicy,
+          approvalsReviewer: acc.approvalsReviewer,
+          sandboxPolicy: acc.sandboxPolicy,
+        })
+        .then((res: any) => started(res), failed);
+    }
 
     try {
       while (true) {
@@ -799,8 +1122,11 @@ export class CodexAdapter implements AgentAdapter {
     } finally {
       clearTimeout(interruptTimer);
       signal.removeEventListener("abort", onAbort);
+      clearTimeout(state.compactTimer);
       this.turns.delete(state.threadId);
       for (const rid of state.pending.keys()) this.pendingOwner.delete(rid);
+      for (const rid of state.questions.keys()) this.questionOwner.delete(rid);
+      for (const [id, c] of this.children) if (c.owner === state) this.children.delete(id);
     }
   }
 

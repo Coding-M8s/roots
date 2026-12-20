@@ -9,11 +9,14 @@
  *  - Secrets only come from ctx.getSecret(), only go into child env.
  *  - No permission is ever auto-approved.
  */
+import { readFileSync, statSync } from "node:fs";
+import { extname } from "node:path";
 import { acpAgentInfoDenylistReason, checkAuthAllowed } from "../../core/compliance.ts";
 import type {
   AgentAdapter,
   AgentAvailability,
   AgentCapabilities,
+  AgentCommand,
   AgentEvent,
   AgentEventBody,
   AgentInstanceConfig,
@@ -24,9 +27,10 @@ import type {
   DriverContext,
   DriverId,
   ModelInfo,
+  QuestionAnswers,
   SessionOptions,
 } from "../../core/types.ts";
-import { AcpClient, spawnTransport, UpdateMapper, type AcpSessionInfo, type AcpTransport, type MappedEvent } from "./client.ts";
+import { AcpClient, acpMcpServers, buildPromptBlocks, spawnTransport, UpdateMapper, type AcpSessionInfo, type AcpTransport, type MappedEvent } from "./client.ts";
 import { AsyncQueue, detectExecutable, findExecutable } from "../util.ts";
 
 const DEFAULT_CANCEL_TIMEOUT_MS = 10_000;
@@ -102,6 +106,21 @@ export interface AcpAdapterConfig {
 
 interface NativeState {
   info: AcpSessionInfo;
+  /** MCP servers left out of session/new because the agent has no http support. Reported once, by name. */
+  skippedMcp?: string[];
+}
+
+const IMAGE_MIME: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+function readImage(path: string): { data: string; mimeType: string } | undefined {
+  const mimeType = IMAGE_MIME[extname(path).toLowerCase()];
+  if (!mimeType) return undefined;
+  try {
+    if (statSync(path).size > MAX_IMAGE_BYTES) return undefined;
+    return { data: readFileSync(path).toString("base64"), mimeType };
+  } catch {
+    return undefined;
+  }
 }
 
 export class AcpAdapter implements AgentAdapter {
@@ -111,6 +130,8 @@ export class AcpAdapter implements AgentAdapter {
   private client: AcpClient | null = null;
   private connecting: Promise<AcpClient> | null = null;
   private modelCache: ModelInfo[] | null = null;
+  /** Last reported cost of each native session, in USD. */
+  private sessionCost = new Map<string, number>();
   private turnFailers = new Map<string, (msg: string) => void>();
   private currentEnv: Record<string, string | undefined> = {};
   /** Active turns by native session id: trigger a cancel (session/cancel + kill timer). */
@@ -143,6 +164,11 @@ export class AcpAdapter implements AgentAdapter {
       cancel: true,
       mcp: !!caps.mcpCapabilities && (caps.mcpCapabilities.http === true || caps.mcpCapabilities.sse === true),
       images: caps.promptCapabilities?.image === true,
+      // Roots answers permission requests for the user, per access level; this agent never enforces it. "auto" needs an agent-side reviewer.
+      accessLevels: ["ask", "edits", "full"],
+      accessEnforcedBy: "roots",
+      steer: false, // ACP documents no way to add input to a running prompt
+      compact: client?.advertisesCompact === true,
       extensions: { ...this.cfg.extensions, acpAuthMethods: client?.authMethods.map((m) => m.id) },
     };
   }
@@ -332,13 +358,15 @@ export class AcpAdapter implements AgentAdapter {
   async createSession(options: SessionOptions): Promise<AgentSession> {
     await this.assertModelAllowed(options.modelId);
     const client = await this.ensureClient();
-    const info = await client.newSession(options.cwd).catch((e) => {
+    const mcp = acpMcpServers(options.mcpServers, client.agentCapabilities);
+    const info = await client.newSession(options.cwd, mcp.servers).catch((e) => {
       throw this.mapAuthError(e);
     });
     if (info.models.length && !this.modelCache) this.modelCache = info.models;
     // If no model was selected the agent's default applies: gate that before any prompt.
     if (!options.modelId) await this.assertModelAllowed(info.currentModelId, true);
-    const session = this.toSession(options, info);
+    const session = this.toSession(options, info, mcp.skipped);
+    this.sessionCost.set(info.sessionId, 0);
     if (options.modelId && options.modelId !== info.currentModelId) await this.setModel(session, options.modelId);
     return session;
   }
@@ -349,17 +377,21 @@ export class AcpAdapter implements AgentAdapter {
     if (!client.canLoadSession) throw new Error(`${this.driverId} does not support resuming sessions (loadSession not advertised).`);
     // History is replayed as session/update notifications during load. Swallow
     // them: they are old turns, not new turn events.
-    client.setSink(nativeId, { update: () => {}, event: () => {} });
+    client.setSink(nativeId, {
+      update: (u) => { if (u?.sessionUpdate === "usage_update" && u.cost?.currency === "USD") this.sessionCost.set(nativeId, u.cost.amount); },
+      event: () => {},
+    });
     let info: AcpSessionInfo;
+    const mcp = acpMcpServers(options.mcpServers, client.agentCapabilities);
     try {
-      info = await client.loadSession(nativeId, options.cwd);
+      info = await client.loadSession(nativeId, options.cwd, mcp.servers);
     } catch (e) {
       throw this.mapAuthError(e);
     } finally {
       client.setSink(nativeId, null);
     }
     if (!options.modelId) await this.assertModelAllowed(info.currentModelId, true);
-    const session = this.toSession(options, info);
+    const session = this.toSession(options, info, mcp.skipped);
     if (options.modelId && options.modelId !== info.currentModelId) await this.setModel(session, options.modelId);
     return session;
   }
@@ -372,14 +404,15 @@ export class AcpAdapter implements AgentAdapter {
     if (refusal) throw new Error(refusal);
   }
 
-  private toSession(options: SessionOptions, info: AcpSessionInfo): AgentSession {
-    const native: NativeState = { info };
+  private toSession(options: SessionOptions, info: AcpSessionInfo, skippedMcp: string[] = []): AgentSession {
+    const native: NativeState = { info, skippedMcp: skippedMcp.length ? skippedMcp : undefined };
     return {
       rootsSessionId: options.rootsSessionId,
       instanceId: this.instanceId,
       nativeSessionId: info.sessionId,
       cwd: options.cwd,
       modelId: info.currentModelId ?? options.modelId,
+      mcpServers: options.mcpServers,
       native,
     };
   }
@@ -439,11 +472,19 @@ export class AcpAdapter implements AgentAdapter {
     const queue = new AsyncQueue<Item>();
     const mapper = new UpdateMapper(turnId);
     const sid = session.nativeSessionId;
+    const costBefore = this.sessionCost.get(sid);
     let finished = false;
 
     client.setSink(sid, {
       update: (u) => {
-        for (const ev of mapper.map(u)) queue.push({ kind: "event", ev });
+        for (const ev of mapper.map(u)) {
+          // The agent reports the cost of the whole session; Roots counts per turn. Without a starting point, give none.
+          if (ev.body.type === "usage.updated" && ev.body.costUsd !== undefined) {
+            this.sessionCost.set(sid, ev.body.costUsd);
+            ev.body.costUsd = costBefore === undefined ? undefined : Math.max(0, ev.body.costUsd - costBefore);
+          }
+          queue.push({ kind: "event", ev });
+        }
       },
       event: (ev) => queue.push({ kind: "event", ev }),
     });
@@ -467,8 +508,16 @@ export class AcpAdapter implements AgentAdapter {
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
 
-    const text = request.handoffContext ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
-    client.prompt(sid, text).then(
+    // Said once per session: servers the agent cannot take (http without mcpCapabilities.http). Names only.
+    const nat = session.native as NativeState | undefined;
+    if (nat?.skippedMcp?.length) {
+      queue.push({ kind: "event", ev: { body: { type: "reasoning.status", text: `MCP server skipped (the agent does not support http servers): ${nat.skippedMcp.join(", ")}` } } });
+      nat.skippedMcp = undefined;
+    }
+    // A raw command goes verbatim: no handoff context, no attachments.
+    const text = request.handoffContext && !request.rawCommand ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
+    const content = request.rawCommand ? text : buildPromptBlocks(text, request.attachments, client.agentCapabilities, readImage);
+    client.prompt(sid, content).then(
       (stop) => queue.push({ kind: "done", stop }),
       (err) => queue.push({ kind: "error", message: this.mapAuthError(err).message, recoverable: true }),
     );
@@ -500,8 +549,18 @@ export class AcpAdapter implements AgentAdapter {
       this.activeCancels.delete(sid);
       signal.removeEventListener("abort", onAbort);
       this.turnFailers.delete(sid);
+      client.cancelQuestions(sid); // an open question must not outlive its turn
       client.setSink(sid, null);
     }
+  }
+
+  async answerQuestion(requestId: string, answers: QuestionAnswers | null): Promise<void> {
+    if (!this.client || !this.client.answerQuestion(requestId, answers)) throw new Error(`no pending question ${requestId}`);
+  }
+
+  /** Commands the agent advertised in available_commands_update. Never starts a session. */
+  async listCommands(cwd: string): Promise<AgentCommand[]> {
+    return this.client?.commandsFor(cwd) ?? [];
   }
 
   /**

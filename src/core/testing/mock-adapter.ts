@@ -1,15 +1,21 @@
 /** Deterministic adapter for tests only. Never registered by the CLI. */
 import { PERMISSION_CANCELLED } from "../permissions.ts";
 import type {
-  AgentAdapter, AgentCapabilities, AgentEvent, AgentEventBody, AgentInstanceConfig, AgentRequest, AgentSession,
-  AuthStatus, DriverDefinition, ModelInfo, SessionOptions,
+  AccessLevel, AgentAdapter, AgentCapabilities, AgentCommand, AgentEvent, AgentEventBody, AgentInstanceConfig, AgentQuestion, AgentRequest,
+  AgentSession, Attachment, AuthStatus, DriverDefinition, ModelInfo, QuestionAnswers, SessionOptions, ToolKind,
 } from "../types.ts";
 
 export interface MockScript {
   deltas?: string[];
   tool?: { title: string; files?: string[] };
   /** Emit a permission request and wait for respondToPermission (or abort). */
-  permission?: { title: string };
+  permission?: { title: string; toolKind?: ToolKind; paths?: string[] };
+  /** Emit a question and wait for answerQuestion (null = dismissed) or abort. The answers are recorded in `questionAnswers`. */
+  question?: { title?: string; questions: AgentQuestion[] };
+  /** After the other steps, keep the turn open until steer() delivers a message (or abort); the turn then completes. */
+  waitForSteer?: boolean;
+  /** Emitted as usage.updated after the message steps. */
+  usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; costUsd?: number; contextTokens?: number; contextWindow?: number };
   /** After emitting everything, wait until aborted instead of completing (simulates a mid-turn crash/cancel). */
   holdUntilAbort?: boolean;
   /** Emit execution.error instead of completing. */
@@ -39,6 +45,14 @@ export interface MockOptions {
   hangCancel?: boolean;
   /** getAuthStatus delay in ms (to test cancel during pre-flight). */
   authDelayMs?: number;
+  /** Capability flags. Defaults: no steer, no compact, no images, only "ask" enforced by the agent. */
+  steer?: boolean;
+  compact?: boolean;
+  images?: boolean;
+  accessLevels?: AccessLevel[];
+  accessEnforcedBy?: "agent" | "roots";
+  /** What listCommands returns. */
+  commands?: AgentCommand[];
 }
 
 let counter = 0;
@@ -56,6 +70,15 @@ export class MockAdapter implements AgentAdapter {
   /** isSessionLive result (false simulates a dead agent process). */
   alive = true;
   cancelCalls = 0;
+  /** Texts delivered through steer(), and the attachments that came with them. */
+  steered: { text: string; attachments?: Attachment[] }[] = [];
+  /** Answers received by answerQuestion, by request id (null = dismissed). */
+  questionAnswers: { requestId: string; answers: QuestionAnswers | null }[] = [];
+  /** SessionOptions of every createSession/resumeSession call (access, mcpServers). */
+  sessionOptions: SessionOptions[] = [];
+  private activeTurns = 0;
+  private steerWaiters: (() => void)[] = [];
+  private qWaiters = new Map<string, (a: QuestionAnswers | null) => void>();
   private waiters = new Map<string, (optionId: string) => void>();
 
   constructor(readonly instanceId: string, private opts: MockOptions = {}, readonly config?: AgentInstanceConfig) {
@@ -64,7 +87,11 @@ export class MockAdapter implements AgentAdapter {
 
   async detect() { return { installed: true, executablePath: "/mock", version: "0" }; }
   async getCapabilities(): Promise<AgentCapabilities> {
-    return { streaming: true, resume: this.opts.resume ?? true, modelSwitch: true, modelSwitchMidSession: true, permissions: true, cancel: true, mcp: false, images: false };
+    return { streaming: true, resume: this.opts.resume ?? true, modelSwitch: true, modelSwitchMidSession: true, permissions: true, cancel: true, mcp: false, images: this.opts.images ?? false,
+      ...(this.opts.accessLevels ? { accessLevels: this.opts.accessLevels } : {}),
+      ...(this.opts.accessEnforcedBy ? { accessEnforcedBy: this.opts.accessEnforcedBy } : {}),
+      ...(this.opts.steer !== undefined ? { steer: this.opts.steer } : {}),
+      ...(this.opts.compact !== undefined ? { compact: this.opts.compact } : {}) };
   }
   async getAuthStatus(): Promise<AuthStatus> {
     if (this.opts.authDelayMs) await new Promise((r) => setTimeout(r, this.opts.authDelayMs));
@@ -77,19 +104,31 @@ export class MockAdapter implements AgentAdapter {
   async createSession(o: SessionOptions): Promise<AgentSession> {
     const nativeSessionId = `${this.instanceId}-native-${++counter}`;
     this.created.push(nativeSessionId);
-    if (this.script.lateNativeId) return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId: "", cwd: o.cwd, modelId: o.modelId, native: nativeSessionId };
-    return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId, cwd: o.cwd, modelId: o.modelId };
+    this.sessionOptions.push(o);
+    if (this.script.lateNativeId) return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId: "", cwd: o.cwd, modelId: o.modelId, mcpServers: o.mcpServers, native: nativeSessionId };
+    return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId, cwd: o.cwd, modelId: o.modelId, mcpServers: o.mcpServers };
   }
   async resumeSession(nativeId: string, o: SessionOptions): Promise<AgentSession> {
     this.resumed.push(nativeId);
+    this.sessionOptions.push(o);
     if (this.opts.resumeFails) throw new Error("no such native session");
-    return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId: nativeId, cwd: o.cwd, modelId: o.modelId };
+    return { rootsSessionId: o.rootsSessionId, instanceId: this.instanceId, nativeSessionId: nativeId, cwd: o.cwd, modelId: o.modelId, mcpServers: o.mcpServers };
   }
   isSessionLive() { return this.alive; }
   async setModel(_s: AgentSession, modelId: string) { this.modelSet.push(modelId); }
 
   async *execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
+    this.activeTurns++;
+    try {
+      yield* this.run(session, request, signal);
+    } finally {
+      this.activeTurns--;
+    }
+  }
+
+  private async *run(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
     this.received.push(request);
+    const steerBase = this.steered.length;
     const env = { rootsSessionId: session.rootsSessionId, instanceId: this.instanceId, nativeSessionId: session.nativeSessionId, turnId: request.turnId };
     const ev = (b: AgentEventBody) => ({ ...env, ts: Date.now(), ...b }) as AgentEvent;
     const s = this.script;
@@ -121,11 +160,30 @@ export class MockAdapter implements AgentAdapter {
       yield ev({
         type: "permission.requested", requestId, title: s.permission.title,
         options: [{ id: "allow", label: "Allow", decision: "allow_once" }, { id: "deny", label: "Deny", decision: "deny" }, { id: "cancel", label: "Cancel", decision: "cancel" }],
+        ...(s.permission.toolKind ? { toolKind: s.permission.toolKind } : {}),
+        ...(s.permission.paths ? { paths: s.permission.paths } : {}),
       });
       const optionId = await answer;
       this.waiters.delete(requestId);
       if (optionId === null) return yield ev({ type: "execution.cancelled" });
       yield ev({ type: "permission.resolved", requestId, decision: optionId === "allow" ? "allow_once" : optionId === PERMISSION_CANCELLED ? "cancel" : "deny", optionId });
+    }
+    if (s.question) {
+      const requestId = `q-${request.turnId}`;
+      const answer = new Promise<QuestionAnswers | null>((resolve) => {
+        this.qWaiters.set(requestId, resolve);
+        signal.addEventListener("abort", () => resolve(null), { once: true });
+      });
+      yield ev({ type: "question.requested", requestId, title: s.question.title, questions: s.question.questions });
+      const answers = await answer;
+      this.qWaiters.delete(requestId);
+      yield ev({ type: "question.resolved", requestId, answered: answers !== null });
+      if (signal.aborted) return yield ev({ type: "execution.cancelled" });
+    }
+    if (s.usage) yield ev({ type: "usage.updated", ...s.usage });
+    if (s.waitForSteer) {
+      if (this.steered.length === steerBase && !signal.aborted) await new Promise<void>((r) => { this.steerWaiters.push(r); signal.addEventListener("abort", () => r(), { once: true }); });
+      if (signal.aborted) return yield ev({ type: "execution.cancelled" });
     }
     if (s.concurrentPermissions) {
       const ids = Array.from({ length: s.concurrentPermissions }, (_, i) => `perm-${request.turnId}-${i}`);
@@ -163,6 +221,18 @@ export class MockAdapter implements AgentAdapter {
     this.permissionResponses.push({ requestId, optionId });
     this.waiters.get(requestId)?.(optionId);
   }
+  async answerQuestion(requestId: string, answers: QuestionAnswers | null) {
+    this.questionAnswers.push({ requestId, answers });
+    this.qWaiters.get(requestId)?.(answers);
+  }
+  /** True only with the steer capability and a running turn. */
+  async steer(_s: AgentSession, text: string, attachments?: Attachment[]): Promise<boolean> {
+    if (!this.opts.steer || this.activeTurns === 0) return false;
+    this.steered.push({ text, attachments });
+    for (const w of this.steerWaiters.splice(0)) w();
+    return true;
+  }
+  async listCommands(_cwd: string): Promise<AgentCommand[]> { return this.opts.commands ?? []; }
   async cancel() {
     this.cancelCalls++;
     if (this.opts.hangCancel) await new Promise<void>(() => {});

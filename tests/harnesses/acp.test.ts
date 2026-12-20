@@ -3,8 +3,9 @@ import { AcpAdapter } from "../../src/harnesses/acp/adapter.ts";
 import { AUTH_METHODS, checkAuthAllowed, defaultAuthMethodId } from "../../src/core/compliance.ts";
 import { createCursorAdapter, cursorApiKeyMismatch, cursorDriver } from "../../src/harnesses/cursor/index.ts";
 import { createGrokAdapter, grokDriver } from "../../src/harnesses/grok/index.ts";
-import { mapPermissionOptions, mapToolKind, UpdateMapper, extractModels } from "../../src/harnesses/acp/client.ts";
+import { acpMcpServers, mapPermissionOptions, mapToolKind, UpdateMapper, extractModels } from "../../src/harnesses/acp/client.ts";
 import type { AgentInstanceConfig } from "../../src/core/types.ts";
+import { writeFileSync } from "node:fs";
 import { collect, fakeAcpAgent, memCtx } from "./helpers.ts";
 import { fakeAuthAgent } from "./authFake.ts";
 
@@ -555,5 +556,189 @@ describe("Cursor after the Grok Build rename", () => {
     expect(st.detail).toContain("`roots auth use cursor cursor_login --confirm-billing-change`");
     expect(st.detail).toContain("`roots auth optin cursor cursor_login`");
     await expect(ad.createSession(newOpts)).rejects.toThrow("`roots auth optin cursor cursor_login`");
+  });
+});
+
+describe("ACP access, paths, attachments, commands, usage, elicitation, mcp", () => {
+  const run = (ad: AcpAdapter, req: any = {}, onEvent?: (e: any) => any, sess: any = session) => collect(ad.execute(sess, { turnId: "t1", prompt: "x", ...req }, new AbortController().signal), onEvent);
+  const ask = (fake: any, tc: any, optionId = "no") => {
+    let outcome: any;
+    const f = fakeAcpAgent((a) => {
+      a.onRequest("session/prompt", async (c: any) => {
+        if (tc.pre) await c.client.notify("session/update", { sessionId: "sess-1", update: tc.pre });
+        outcome = ((await c.client.request("session/request_permission", { sessionId: "sess-1", toolCall: tc.call, options: [{ optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "no", name: "Reject", kind: "reject_once" }] })) as any).outcome;
+        return { stopReason: "end_turn" };
+      });
+    });
+    return { f, outcome: () => outcome };
+  };
+
+  test("capabilities: roots enforces ask/edits/full; no steer; compact only when advertised", async () => {
+    const fake = fakeAcpAgent((a) => {
+      a.onRequest("session/prompt", async (c: any) => {
+        await c.client.notify("session/update", { sessionId: "sess-1", update: { sessionUpdate: "available_commands_update", availableCommands: [{ name: "/compact", description: "shrink" }, { name: "review", description: "r" }] } });
+        return { stopReason: "end_turn" };
+      });
+    });
+    const ad = adapterFor(fake);
+    const c0 = await ad.getCapabilities();
+    expect(c0).toMatchObject({ accessEnforcedBy: "roots", accessLevels: ["ask", "edits", "full"], steer: false, compact: false });
+    expect(await ad.listCommands!("/tmp")).toEqual([]);
+    await ad.createSession({ rootsSessionId: "rs", cwd: "/tmp" });
+    await run(ad);
+    expect((await ad.getCapabilities()).compact).toBe(true);
+    expect(await ad.listCommands!("/tmp")).toEqual([{ name: "compact", description: "shrink", kind: "command" }, { name: "review", description: "r", kind: "command" }]);
+    expect(await ad.listCommands!("/other")).toEqual([]);
+  });
+
+  test("permission.requested: toolKind from the request, falling back to the earlier tool_call", async () => {
+    const scenario = async (tc: any) => {
+      const x = ask(null, tc);
+      const ad = adapterFor(x.f);
+      const evs = await run(ad, {}, async (e) => { if (e.type === "permission.requested") await ad.respondToPermission!(e.requestId, "no"); });
+      return { req: evs.find((e) => e.type === "permission.requested") as any, outcome: x.outcome() };
+    };
+    const direct = await scenario({ call: { toolCallId: "t1", kind: "execute", title: "ls" } });
+    expect(direct.req).toMatchObject({ toolKind: "execute", toolCallId: "t1", paths: undefined });
+    expect(direct.outcome).toEqual({ outcome: "selected", optionId: "no" }); // Roots answers only when told to
+    const fallback = await scenario({ pre: { sessionUpdate: "tool_call", toolCallId: "t2", title: "w", kind: "read", status: "pending" }, call: { toolCallId: "t2", title: "w" } });
+    expect(fallback.req.toolKind).toBe("read");
+    const none = await scenario({ call: { toolCallId: "tc-three" } });
+    expect(none.req.toolKind).toBeUndefined();
+  });
+
+  test("permission paths: several, outside cwd as is, relative resolved, none -> undefined", async () => {
+    const scenario = async (call: any, pre?: any) => {
+      const x = ask(null, { call, pre });
+      const ad = adapterFor(x.f);
+      await ad.createSession({ rootsSessionId: "rs", cwd: "/work" });
+      const evs = await run(ad, {}, async (e) => { if (e.type === "permission.requested") await ad.respondToPermission!(e.requestId, "no"); });
+      return (evs.find((e) => e.type === "permission.requested") as any).paths;
+    };
+    expect(await scenario({ toolCallId: "a", kind: "edit", locations: [{ path: "/work/a.ts" }, { path: "src/b.ts" }], content: [{ type: "diff", path: "/work/c.ts", newText: "x" }] })).toEqual(["/work/a.ts", "/work/src/b.ts", "/work/c.ts"]);
+    expect(await scenario({ toolCallId: "a", kind: "edit", locations: [{ path: "/etc/passwd" }, { path: "/work/ok.ts" }] })).toEqual(["/etc/passwd", "/work/ok.ts"]);
+    expect(await scenario({ toolCallId: "a", kind: "edit" })).toBeUndefined();
+    expect(await scenario({ toolCallId: "a", kind: "edit", locations: [] })).toBeUndefined();
+    expect(await scenario({ toolCallId: "a", kind: "execute", locations: [{ path: "/work/a.ts" }] })).toBeUndefined();
+    expect(await scenario({ toolCallId: "a", kind: "move", locations: [{ path: "/work/a.ts" }] })).toBeUndefined();
+    // falls back to the earlier tool_call's list
+    expect(await scenario({ toolCallId: "z", kind: "edit" }, { sessionUpdate: "tool_call", toolCallId: "z", title: "e", kind: "edit", locations: [{ path: "/work/z.ts" }] })).toEqual(["/work/z.ts"]);
+  });
+
+  test("attachments: image block only when the agent advertises image; files as paths in text", async () => {
+    const png = `/tmp/roots-acp-${process.pid}.png`;
+    writeFileSync(png, new Uint8Array([1, 2, 3]));
+    const mk = (image: boolean) => {
+      const got: any[] = [];
+      const fake = fakeAcpAgent((a) => { a.onRequest("session/prompt", async (c: any) => { got.push(c.params.prompt); return { stopReason: "end_turn" }; }); }, { caps: { promptCapabilities: { image } } });
+      return { fake, got };
+    };
+    const att = [{ path: png, kind: "image" as const }, { path: "/a/d.pdf", kind: "file" as const }];
+    const yes = mk(true);
+    const ad = adapterFor(yes.fake);
+    await ad.createSession({ rootsSessionId: "rs", cwd: "/tmp" });
+    expect((await ad.getCapabilities()).images).toBe(true);
+    await run(ad, { attachments: att });
+    expect(yes.got[0]).toEqual([{ type: "text", text: "x\n\nAttached files:\n- /a/d.pdf" }, { type: "image", data: Buffer.from([1, 2, 3]).toString("base64"), mimeType: "image/png" }]);
+    const no = mk(false);
+    const ad2 = adapterFor(no.fake);
+    await run(ad2, { attachments: att });
+    expect(no.got[0]).toEqual([{ type: "text", text: `x\n\nAttached files:\n- ${png}\n- /a/d.pdf` }]);
+  });
+
+  test("rawCommand is sent verbatim", async () => {
+    const got: any[] = [];
+    const fake = fakeAcpAgent((a) => { a.onRequest("session/prompt", async (c: any) => { got.push(c.params.prompt); return { stopReason: "end_turn" }; }); });
+    await run(adapterFor(fake), { prompt: "/compact", rawCommand: true, handoffContext: "CTX", attachments: [{ path: "/q", kind: "file" }] });
+    expect(got[0]).toEqual([{ type: "text", text: "/compact" }]);
+  });
+
+  test("session cost becomes the cost of each turn; unknown for a session Roots did not start", async () => {
+    let total = 0;
+    const fake = () => fakeAcpAgent((a) => {
+      a.onRequest("session/prompt", async (c: any) => {
+        total += 0.25;
+        await c.client.notify("session/update", { sessionId: "sess-1", update: { sessionUpdate: "usage_update", used: 1, size: 2, cost: { amount: total, currency: "USD" } } });
+        return { stopReason: "end_turn" };
+      });
+    });
+    const cost = async (ad: AcpAdapter) => ((await run(ad)).find((e) => e.type === "usage.updated") as any).costUsd;
+    const ad = adapterFor(fake());
+    await ad.createSession({ rootsSessionId: "rs", cwd: "/tmp" });
+    expect([await cost(ad), await cost(ad)]).toEqual([0.25, 0.25]);
+    expect(await cost(adapterFor(fake()))).toBeUndefined();
+  });
+
+  test("usage_update -> contextTokens/contextWindow/cost", () => {
+    const ev = new UpdateMapper("t").map({ sessionUpdate: "usage_update", used: 1200, size: 200000, cost: { amount: 0.02, currency: "USD" } })[0]!.body;
+    expect(ev).toEqual({ type: "usage.updated", contextTokens: 1200, contextWindow: 200000, costUsd: 0.02 });
+  });
+
+  test("elicitation form: advertised, typed answers, dismissal declines, turn end cancels", async () => {
+    const schema = { type: "object", required: ["n"], properties: { n: { type: "integer", title: "Count" }, ok: { type: "boolean", title: "OK" }, c: { type: "string", oneOf: [{ const: "r", title: "Red" }] }, m: { type: "array", items: { anyOf: [{ const: "a", title: "A" }] } } } };
+    let initCaps: any;
+    const scenario = async (answer: any, leaveOpen = false) => {
+      let res: any;
+      const fake = fakeAcpAgent((a) => {
+        a.onRequest("session/prompt", async (c: any) => {
+          const p = c.client.request("elicitation/create", { sessionId: "sess-1", mode: "form", message: "Need", requestedSchema: schema });
+          if (leaveOpen) return { stopReason: "end_turn" }; // never awaited: the turn ends under the question
+          res = await p;
+          return { stopReason: "end_turn" };
+        });
+      });
+      const ad = adapterFor(fake);
+      const evs = await run(ad, {}, async (e) => { if (e.type === "question.requested" && !leaveOpen) await ad.answerQuestion!(e.requestId, answer); });
+      initCaps = fake;
+      return { evs, res, fake };
+    };
+    const ok = await scenario({ n: ["7"], ok: ["Yes"], c: ["Red"], m: ["A"] });
+    expect(ok.res).toEqual({ action: "accept", content: { n: 7, ok: true, c: "r", m: ["a"] } });
+    expect(ok.evs.find((e) => e.type === "question.resolved")).toMatchObject({ answered: true });
+    expect((ok.evs.find((e) => e.type === "question.requested") as any).questions.map((q: any) => q.id)).toEqual(["n", "ok", "c", "m"]);
+    expect((await scenario(null)).res).toEqual({ action: "decline" });
+    // abort while open: the question is cancelled and the agent gets "cancel"
+    let res: any;
+    const fake = fakeAcpAgent((a) => { a.onRequest("session/prompt", async (c: any) => { res = await c.client.request("elicitation/create", { sessionId: "sess-1", mode: "form", message: "Need", requestedSchema: schema }); return { stopReason: "cancelled" }; }); a.onNotification("session/cancel", () => {}); });
+    const ad = adapterFor(fake);
+    const ac = new AbortController();
+    const evs = await collect(ad.execute(session, { turnId: "t1", prompt: "x" }, ac.signal), (e) => { if (e.type === "question.requested") ac.abort(); });
+    expect(evs.find((e) => e.type === "question.resolved")).toMatchObject({ answered: false });
+    expect(res).toEqual({ action: "cancel" });
+    expect(initCaps).toBeTruthy();
+  });
+
+  test("elicitation url: shows the URL; I opened it accepts", async () => {
+    let res: any;
+    const fake = fakeAcpAgent((a) => { a.onRequest("session/prompt", async (c: any) => { res = await c.client.request("elicitation/create", { sessionId: "sess-1", mode: "url", message: "Sign in", url: "https://x.test/a", elicitationId: "e1" }); return { stopReason: "end_turn" }; }); });
+    const ad = adapterFor(fake);
+    const evs = await run(ad, {}, async (e) => { if (e.type === "question.requested") { expect(e.questions[0]!.text).toContain("https://x.test/a"); await ad.answerQuestion!(e.requestId, { url: ["I opened it"] }); } });
+    expect(res).toEqual({ action: "accept" });
+    expect(evs.at(-1)!.type).toBe("turn.completed");
+  });
+
+  test("mcpServers: stdio always; http only when advertised, else skipped with one status naming it", async () => {
+    const list = [{ name: "fs", command: "npx", args: ["a"], env: { K: "v" } }, { name: "web", url: "http://w", headers: { A: "b" } }];
+    expect(acpMcpServers(list, {})).toEqual({ servers: [{ name: "fs", command: "npx", args: ["a"], env: [{ name: "K", value: "v" }] }], skipped: ["web"] });
+    expect(acpMcpServers(list, { mcpCapabilities: { http: true } }).servers[1]).toEqual({ type: "http", name: "web", url: "http://w", headers: [{ name: "A", value: "b" }] });
+
+    const fake = fakeAcpAgent((a) => { a.onRequest("session/prompt", async () => ({ stopReason: "end_turn" })); }, { loadSession: true });
+    const ad = adapterFor(fake);
+    const s = await ad.createSession({ rootsSessionId: "rs", cwd: "/tmp", mcpServers: list });
+    expect(fake.received.find((m) => m.method === "session/new")!.params.mcpServers).toEqual([{ name: "fs", command: "npx", args: ["a"], env: [{ name: "K", value: "v" }] }]);
+    const evs = await run(ad, {}, undefined, s);
+    const st = evs.filter((e) => e.type === "reasoning.status") as any[];
+    expect(st).toHaveLength(1);
+    expect(st[0].text).toContain("web");
+    expect(st[0].text).not.toContain("http://w");
+    expect(JSON.stringify(evs)).not.toContain('"v"');
+    const evs2 = await run(ad, {}, undefined, s);
+    expect(evs2.filter((e) => e.type === "reasoning.status")).toHaveLength(0);
+    await ad.resumeSession!("sess-1", { rootsSessionId: "rs", cwd: "/tmp", mcpServers: list });
+    expect(fake.received.find((m) => m.method === "session/load")!.params.mcpServers).toHaveLength(1);
+
+    const fake2 = fakeAcpAgent(() => {}, { caps: { mcpCapabilities: { http: true } } });
+    await adapterFor(fake2).createSession({ rootsSessionId: "rs", cwd: "/tmp", mcpServers: list });
+    expect(fake2.received.find((m) => m.method === "session/new")!.params.mcpServers).toHaveLength(2);
   });
 });

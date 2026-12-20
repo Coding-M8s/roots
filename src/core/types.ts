@@ -269,6 +269,8 @@ export type AgentEventBody =
       options: PermissionOption[];
       /** What the action does, when known. Needed for access level "edits" when Roots enforces it. */
       toolKind?: ToolKind;
+      /** Absolute paths the action touches, only when the agent lists all of them. Roots never auto-accepts an edit without this. */
+      paths?: string[];
       /** Set when a subagent asks. */
       subagent?: string;
     }

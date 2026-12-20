@@ -306,6 +306,15 @@ export function evaluateOpencodeModel(
   return { allowed: true };
 }
 
+/**
+ * Why a login must not be used for work nobody is driving (schedules, pull request watch, goals, tasks from another agent),
+ * or undefined when it may. Google allows its sign-in in other clients only while a person drives the session.
+ */
+export function unattendedRefusal(instance: AgentInstanceConfig): string | undefined {
+  if ((instance.authMethodId ?? defaultAuthMethodId(instance.driverId)) !== "antigravity_login") return undefined;
+  return `${instance.displayName} uses the Antigravity sign-in, which Google allows only while you drive the session yourself. Use a Gemini API key for work that runs by itself: roots auth use ${instance.id} gemini_api_key --confirm-billing-change`;
+}
+
 /** Decide whether an instance may run with its selected auth method. */
 export function checkAuthAllowed(instance: AgentInstanceConfig): AuthGate {
   if (instance.driverId === "acp") {

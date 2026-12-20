@@ -29,7 +29,7 @@ export interface FakeAcp {
 /** In-memory ACP agent. `setup` registers prompt behaviour. */
 export function fakeAcpAgent(
   setup: (a: ReturnType<typeof acpAgent>, helpers: { received: FakeAcp["received"] }) => void,
-  opts: { loadSession?: boolean; models?: boolean; agentInfo?: { name: string; version?: string } } = {},
+  opts: { loadSession?: boolean; models?: boolean; agentInfo?: { name: string; version?: string }; caps?: Record<string, unknown> } = {},
 ): FakeAcp {
   const c2a = pipe();
   const a2c = pipe();
@@ -40,7 +40,7 @@ export function fakeAcpAgent(
   const app = acpAgent({ name: "fake" });
   app.onRequest("initialize", () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: opts.loadSession ?? false, promptCapabilities: { image: false } },
+    agentCapabilities: { loadSession: opts.loadSession ?? false, promptCapabilities: { image: false }, ...(opts.caps ?? {}) },
     authMethods: [],
     ...(opts.agentInfo ? { agentInfo: { version: "0", ...opts.agentInfo } } : {}),
   }));

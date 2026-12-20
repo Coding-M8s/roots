@@ -10,10 +10,13 @@
  *  - Permission requests are never answered automatically. They are surfaced as
  *    events and resolved only by `respondPermission` (or cancelled).
  *  - Child stderr goes to an in-memory ring buffer only; it is never logged here.
+ *  - MCP server env/header values are sent to the agent only inside session/new|load; they are never logged or put in events.
  */
 import { client as acpClient, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
 import type { ClientContext, Stream } from "@agentclientprotocol/sdk";
-import type { AgentEventBody, ModelInfo, PermissionDecision, PermissionOption, ToolKind } from "../../core/types.ts";
+import { isAbsolute, resolve as resolvePath } from "node:path";
+import type { AgentCommand, AgentEventBody, ModelInfo, PermissionDecision, PermissionOption, QuestionAnswers, SharedMcpServer, ToolKind } from "../../core/types.ts";
+import { elicitationQuestions, type QuestionSet } from "../elicitation.ts";
 import { SPAWN_GROUP_OPTS, terminateTree, trackChild } from "../proc.ts";
 
 /**
@@ -272,6 +275,9 @@ export class UpdateMapper {
         out.push({
           body: {
             type: "usage.updated",
+            // `used` is what the context holds now, `size` its limit; both are session state, not this turn's tokens.
+            contextTokens: typeof update.used === "number" ? update.used : undefined,
+            contextWindow: typeof update.size === "number" ? update.size : undefined,
             costUsd: cost && cost.currency === "USD" ? cost.amount : undefined,
           },
           meta: { contextUsed: update.used, contextSize: update.size },
@@ -324,6 +330,42 @@ export class UpdateMapper {
   }
 }
 
+/** Files an ACP tool call lists: locations plus diff content paths. Undefined when it lists none. */
+function listedPaths(tc: any): string[] | undefined {
+  const out = new Set<string>();
+  for (const l of tc?.locations ?? []) if (typeof l?.path === "string" && l.path) out.add(l.path);
+  for (const c of tc?.content ?? []) if (c?.type === "diff" && typeof c.path === "string" && c.path) out.add(c.path);
+  return out.size ? [...out] : undefined;
+}
+
+/**
+ * Roots MCP servers -> ACP `mcpServers`. Stdio always; http only when the agent advertises mcpCapabilities.http.
+ * `skipped` holds the names of servers that were left out (names only, never values).
+ */
+export function acpMcpServers(list: SharedMcpServer[] | undefined, caps: any): { servers: any[]; skipped: string[] } {
+  const servers: any[] = [];
+  const skipped: string[] = [];
+  for (const s of list ?? []) {
+    if ("command" in s) servers.push({ name: s.name, command: s.command, args: s.args, env: Object.entries(s.env).map(([name, value]) => ({ name, value })) });
+    else if (caps?.mcpCapabilities?.http === true) servers.push({ type: "http", name: s.name, url: s.url, headers: Object.entries(s.headers).map(([name, value]) => ({ name, value })) });
+    else skipped.push(s.name);
+  }
+  return { servers, skipped };
+}
+
+/** Prompt content blocks. Images are inlined only when the agent advertised promptCapabilities.image; other attachments are paths in the text. */
+export function buildPromptBlocks(text: string, attachments: import("../../core/types.ts").Attachment[] | undefined, caps: any, readImage: (path: string) => { data: string; mimeType: string } | undefined): any[] {
+  const blocks: any[] = [];
+  const paths: string[] = [];
+  for (const a of attachments ?? []) {
+    const img = a.kind === "image" && caps?.promptCapabilities?.image === true ? readImage(a.path) : undefined;
+    if (img) blocks.push({ type: "image", data: img.data, mimeType: img.mimeType });
+    else paths.push(a.path);
+  }
+  const full = paths.length ? `${text}\n\nAttached files:\n${paths.map((p) => `- ${p}`).join("\n")}` : text;
+  return [{ type: "text", text: full }, ...blocks];
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -369,6 +411,13 @@ export class AcpClient {
   private sinks = new Map<string, SessionSink>();
   private permissions = new Map<string, PendingPermission>();
   private permSeq = 0;
+  private questions = new Map<string, { sessionId: string; set: QuestionSet; url: boolean; resolve: (r: any) => void }>();
+  private qSeq = 0;
+  /** Kind and listed paths of tool calls seen so far, to fill permission requests that carry less. */
+  private toolInfo = new Map<string, { kind?: string; paths?: string[] }>();
+  private sessionCwd = new Map<string, string>();
+  /** Commands the agent advertised, per session (available_commands_update). */
+  private commandsBySession = new Map<string, AgentCommand[]>();
   private stderrChunks: string[] = [];
   private stderrBytes = 0;
   private stderrLimit: number;
@@ -388,6 +437,7 @@ export class AcpClient {
         const tail = this.stderrTail();
         const msg = tail ? `${this.exitError}: ${tail.split("\n").slice(-3).join(" | ")}` : this.exitError;
         this.failAllPermissions();
+        this.cancelQuestions();
         for (const h of this.onExitHandlers) h(msg);
       }
     });
@@ -408,6 +458,7 @@ export class AcpClient {
     app.onRequest("terminal/create", () => {
       throw new Error("terminal capability not offered");
     });
+    app.onRequest("elicitation/create", (c) => self.handleElicitation(c.params));
     app.onNotification("session/update", (c) => self.handleUpdate(c.params));
 
     const ready = new Promise<void>((resolve, reject) => {
@@ -420,7 +471,7 @@ export class AcpClient {
           try {
             const res: any = await ctx.request("initialize", {
               protocolVersion: PROTOCOL_VERSION,
-              clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+              clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {}, url: {} } },
               clientInfo: { name: init.clientName ?? "roots", title: "Roots", version: init.clientVersion ?? "0.1.0" },
             });
             self.agentCapabilities = res?.agentCapabilities ?? {};
@@ -490,6 +541,7 @@ export class AcpClient {
     this.disposed = true;
     this.liveSessions.clear();
     this.failAllPermissions();
+    this.cancelQuestions();
     try {
       this.closeSignal?.();
     } catch {}
@@ -502,8 +554,9 @@ export class AcpClient {
     await this.ctx.request("authenticate", meta ? { methodId, _meta: meta } : { methodId });
   }
 
-  async newSession(cwd: string): Promise<AcpSessionInfo> {
-    const res: any = await this.ctx.request("session/new", { cwd, mcpServers: [] });
+  async newSession(cwd: string, mcpServers: any[] = []): Promise<AcpSessionInfo> {
+    const res: any = await this.ctx.request("session/new", { cwd, mcpServers });
+    this.sessionCwd.set(res.sessionId, cwd);
     if (!this.disposed && !this.hasExited) this.liveSessions.add(res.sessionId);
     return { sessionId: res.sessionId, ...extractModels(res), raw: res };
   }
@@ -512,17 +565,18 @@ export class AcpClient {
     return this.agentCapabilities?.loadSession === true;
   }
 
-  async loadSession(sessionId: string, cwd: string): Promise<AcpSessionInfo> {
+  async loadSession(sessionId: string, cwd: string, mcpServers: any[] = []): Promise<AcpSessionInfo> {
     if (!this.canLoadSession) throw new Error("agent does not advertise loadSession");
-    const res: any = await this.ctx.request("session/load", { sessionId, cwd, mcpServers: [] });
+    this.sessionCwd.set(sessionId, cwd);
+    const res: any = await this.ctx.request("session/load", { sessionId, cwd, mcpServers });
     if (!this.disposed && !this.hasExited) this.liveSessions.add(sessionId);
     return { sessionId, ...extractModels(res ?? {}), raw: res };
   }
 
-  async prompt(sessionId: string, text: string): Promise<string> {
+  async prompt(sessionId: string, content: string | any[]): Promise<string> {
     const res: any = await this.ctx.request("session/prompt", {
       sessionId,
-      prompt: [{ type: "text", text }],
+      prompt: typeof content === "string" ? [{ type: "text", text: content }] : content,
     });
     return res?.stopReason ?? "end_turn";
   }
@@ -531,6 +585,7 @@ export class AcpClient {
     // Pending permission prompts for this session are answered "cancelled" first,
     // as required by the protocol.
     for (const p of [...this.permissions.values()]) if (p.sessionId === sessionId) p.resolve({ outcome: "cancelled" });
+    this.cancelQuestions(sessionId);
     await this.ctx.notify("session/cancel", { sessionId });
   }
 
@@ -573,7 +628,79 @@ export class AcpClient {
     for (const p of [...this.permissions.values()]) p.resolve({ outcome: "cancelled" });
   }
 
+  /** Commands the agent advertised for sessions in `cwd` (most recent update wins). */
+  commandsFor(cwd: string): AgentCommand[] | undefined {
+    let found: AgentCommand[] | undefined;
+    for (const [sid, cmds] of this.commandsBySession) if (this.sessionCwd.get(sid) === cwd) found = cmds;
+    return found;
+  }
+  /** True if any session advertised a "compact" command. */
+  get advertisesCompact(): boolean {
+    for (const cmds of this.commandsBySession.values()) if (cmds.some((c) => c.name === "compact")) return true;
+    return false;
+  }
+
+  /** Answer open elicitations (for one session, or all) with "cancel". */
+  cancelQuestions(sessionId?: string): void {
+    for (const [id, q] of [...this.questions]) if (!sessionId || q.sessionId === sessionId) this.settleQuestion(id, { action: "cancel" }, false);
+  }
+
+  private settleQuestion(requestId: string, response: any, answered: boolean): boolean {
+    const q = this.questions.get(requestId);
+    if (!q) return false;
+    this.questions.delete(requestId);
+    this.sinks.get(q.sessionId)?.event({ body: { type: "question.resolved", requestId, answered } });
+    q.resolve(response);
+    return true;
+  }
+
+  /** Resolve a pending elicitation. null dismisses it (decline). Returns false if there is none. */
+  answerQuestion(requestId: string, answers: QuestionAnswers | null): boolean {
+    const q = this.questions.get(requestId);
+    if (!q) return false;
+    if (!answers) return this.settleQuestion(requestId, { action: "decline" }, false);
+    if (q.url) return this.settleQuestion(requestId, answers.url?.[0] === "I opened it" ? { action: "accept" } : { action: "decline" }, answers.url?.[0] === "I opened it");
+    return this.settleQuestion(requestId, { action: "accept", content: q.set.content(answers) }, true);
+  }
+
+  private handleElicitation(params: any): Promise<any> {
+    const sessionId: string | undefined = params?.sessionId;
+    const sink = sessionId ? this.sinks.get(sessionId) : undefined;
+    if (!sessionId || !sink) return Promise.resolve({ action: "cancel" }); // nobody to ask
+    const requestId = `acp-q-${++this.qSeq}`;
+    const title = typeof params.message === "string" ? params.message : undefined;
+    let set: QuestionSet;
+    let url = false;
+    if (params.mode === "form") set = elicitationQuestions(params.requestedSchema);
+    else if (params.mode === "url" && typeof params.url === "string") {
+      url = true;
+      set = { questions: [{ id: "url", text: `${params.message ?? "Open this URL"}\n${params.url}`, options: [{ label: "I opened it" }, { label: "Decline" }], allowText: false }], content: () => ({}) };
+    } else return Promise.resolve({ action: "decline" });
+    if (!set.questions.length) return Promise.resolve({ action: "decline" });
+    return new Promise((resolve) => {
+      this.questions.set(requestId, { sessionId, set, url, resolve });
+      sink.event({ body: { type: "question.requested", requestId, title, questions: set.questions }, meta: { elicitation: params.mode } });
+    });
+  }
+
+  private recordTool(sessionId: string, update: any): void {
+    const id = update?.toolCallId;
+    if (id === undefined || id === null) return;
+    const key = `${sessionId}:${id}`;
+    const prev = this.toolInfo.get(key) ?? {};
+    this.toolInfo.set(key, { kind: update.kind ?? prev.kind, paths: listedPaths(update) ?? prev.paths });
+    if (this.toolInfo.size > 2000) this.toolInfo.delete(this.toolInfo.keys().next().value!);
+  }
+
   private handleUpdate(params: any): void {
+    const u = params?.update;
+    if (u?.sessionUpdate === "available_commands_update" && typeof params.sessionId === "string") {
+      this.commandsBySession.set(
+        params.sessionId,
+        (Array.isArray(u.availableCommands) ? u.availableCommands : []).filter((c: any) => typeof c?.name === "string").map((c: any) => ({ name: String(c.name).replace(/^\//, ""), description: c.description || undefined, kind: "command" as const })),
+      );
+    }
+    if ((u?.sessionUpdate === "tool_call" || u?.sessionUpdate === "tool_call_update") && typeof params.sessionId === "string") this.recordTool(params.sessionId, u);
     const sink = this.sinks.get(params?.sessionId);
     if (!sink) return;
     sink.update(params.update);
@@ -585,6 +712,18 @@ export class AcpClient {
     const requestId = `acp-perm-${++this.permSeq}`;
     const options = mapPermissionOptions(params.options ?? []);
     const tc = params.toolCall ?? {};
+    const earlier = this.toolInfo.get(`${params.sessionId}:${tc.toolCallId}`);
+    const acpKind: string | undefined = tc.kind ?? earlier?.kind;
+    const toolKind = acpKind ? mapToolKind(acpKind) : undefined;
+    // Paths only for plain edits/deletes where the agent lists the files. Anything else (a move, an execute, no list) stays undefined.
+    let paths: string[] | undefined;
+    if (acpKind === "edit" || acpKind === "delete") {
+      // Everything named in either place: an edit counts as inside the project only if all of them are.
+      const all = new Set([...(listedPaths(tc) ?? []), ...(earlier?.paths ?? [])]);
+      const raw = all.size ? [...all] : undefined;
+      const cwd = this.sessionCwd.get(params.sessionId);
+      if (raw && (cwd || raw.every((p) => isAbsolute(p)))) paths = raw.map((p) => (isAbsolute(p) ? p : resolvePath(cwd!, p)));
+    }
     return new Promise((resolveResp) => {
       let settled = false;
       const pending: PendingPermission = {
@@ -616,6 +755,8 @@ export class AcpClient {
           title: tc.title ?? "Permission requested",
           detail: stringify(tc.rawInput, 2000),
           options,
+          toolKind,
+          paths,
         },
         meta: { toolCallId: tc.toolCallId, acpToolKind: tc.kind },
       });
