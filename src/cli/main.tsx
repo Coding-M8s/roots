@@ -4,7 +4,7 @@ import { render } from "ink";
 import pkg from "../../package.json";
 import { App } from "./App.tsx";
 import { flagBool, flagStr, parseArgs } from "./args.ts";
-import { HELP, cmdAgents, cmdAuth, cmdModels, cmdRun, cmdSessions } from "./commands.ts";
+import { HELP, cmdAgents, cmdAuth, cmdLogin, cmdModels, cmdRun, cmdSessions } from "./commands.ts";
 import { printStartupImage } from "./branding.ts";
 import { setTheme } from "./theme.ts";
 import { createRuntime } from "./runtime.ts";
@@ -94,6 +94,7 @@ export async function main(argv: string[]): Promise<number> {
     case "sessions": return cmdSessions(a);
     case "run": return cmdRun(a);
     case "auth": return cmdAuth(a);
+    case "login": return cmdLogin(a);
     case "usage": return cmdUsage(a);
     case "mcp": return cmdMcp(a);
     case "tasks": return cmdTasks(a);

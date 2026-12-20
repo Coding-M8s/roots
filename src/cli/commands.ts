@@ -12,6 +12,7 @@ import { AUTH_METHODS, RISK_NOTICE, checkAuthAllowed, findAuthMethod } from "../
 import type { AgentEvent, PermissionOption } from "../core/types.ts";
 import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
 import { accountText, agentBilling, agentStatus, billingLabel, cwdName, relTime, table } from "./format.ts";
+import { agentLines, signInAgent, signInCommand, signInShown, loginRow } from "./login.ts";
 import { createRuntime } from "./runtime.ts";
 import { SiwcAuth, fileSiwcLock } from "../core/siwc.ts";
 import pkg from "../../package.json";
@@ -43,6 +44,7 @@ Usage
   roots host [<server> github|gitlab|-]   say which kind a self-hosted server is
   roots schedule ...                   prompts that run by themselves (roots schedule help)
   roots doctor [--vacuum]              check the installation
+  roots login [agent]                  show who each agent is signed in as, or run the agent's own sign-in command
   roots auth [status]
   roots auth use <instance> <methodId> [--confirm-billing-change]
   roots auth optin <instance> <methodId> [--i-understand]
@@ -103,6 +105,28 @@ export async function cmdAgents(a: ParsedArgs): Promise<number> {
     ));
     return EXIT.ok;
   });
+}
+
+export async function cmdLogin(a: ParsedArgs): Promise<number> {
+  const only = a.positionals[1];
+  return withRuntime(async (rt) => {
+    const ctl = rt.controller;
+    if (only) {
+      if (!ctl.config.getInstance(only)) { err(`Unknown agent "${only}".`); return EXIT.error; }
+      await ctl.refreshAgents({ probe: [only] });
+      out(await signInAgent(ctl, only));
+      return EXIT.ok;
+    }
+    await ctl.refreshAgents({ probe: "all" });
+    const agents = ctl.getState().agents;
+    out(agentLines(agents));
+    for (const v of agents) {
+      const inst = ctl.config.getInstance(v.instanceId);
+      const cmd = inst && loginRow(v).state === "signin" ? signInCommand(inst, v.availability?.executablePath) : undefined;
+      if (inst && cmd) out(`  ${v.displayName}: ${signInShown(cmd, inst)}`);
+    }
+    return EXIT.ok;
+  }, { agents: true });
 }
 
 export async function cmdModels(a: ParsedArgs): Promise<number> {

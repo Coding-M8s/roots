@@ -23,6 +23,8 @@ import { agentBilling, agentName, cwdName, findAgent, printable } from "./format
 import { useController } from "./hooks.ts";
 import { parseSlash } from "./slash.ts";
 import { commandEnv } from "./theme.ts";
+import { LoginPicker } from "./components/LoginPicker.tsx";
+import { signInAgent } from "./login.ts";
 import { authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
 
@@ -48,7 +50,7 @@ const OUTPUT_KEPT = 12_000;
 interface ProjectRun { name: string; output: string; abort: AbortController }
 
 export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbPath, initial, imagePrinted }: AppProps) {
-  const { exit } = useApp();
+  const { exit, suspendTerminal } = useApp();
   const pool = useRef<SessionPool>(givenPool ?? new SessionPool(controller)).current;
   const ctl = pool.current;
   const { state, reasoning } = useController(ctl);
@@ -209,6 +211,9 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     if (ok) say(`Switched to ${agentName(ctl.getState(), agentId)}${modelId ? ` (${modelId})` : ""}. Context will be handed off on your next message.`, "dim");
   };
 
+  /** Give the terminal to a program (a sign-in command) and take it back: Ink clears its screen, stops reading keys, then redraws. */
+  const suspend = async <T,>(fn: () => Promise<T>): Promise<T> => { let r!: T; await suspendTerminal(async () => { r = await fn(); }); return r; };
+
   let overlayEl: React.ReactNode = null;
   if (overlay?.kind === "agent") {
     overlayEl = (
@@ -246,6 +251,15 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         currentModelId={overlay.agentId === sess?.activeInstanceId ? sess?.activeModelId : undefined}
         onCancel={close}
         onSelect={(modelId) => { if (overlay.switchAgent) void doSwitch(overlay.agentId, modelId); else pickModel(modelId); }}
+      />
+    );
+  } else if (overlay?.kind === "login") {
+    overlayEl = (
+      <LoginPicker
+        agents={state.agents}
+        probe={(id) => ctl.probeAgent(id)}
+        onCancel={close}
+        onRun={(id) => signInAgent(ctl, id, suspend)}
       />
     );
   } else if (overlay?.kind === "pick") {

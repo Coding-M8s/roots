@@ -10,11 +10,13 @@ import type { SessionPool } from "../core/pool.ts";
 import type { Attachment } from "../core/types.ts";
 import type { PickerItem } from "./components/Picker.tsx";
 import { editHosts } from "../core/hosting.ts";
+import { agentLines } from "./login.ts";
 import { openPicker, runSessionCommand } from "./sessionCommands.ts";
 
 export type Overlay =
   | { kind: "agent" }
   | { kind: "model"; agentId: string; switchAgent: boolean; /** One list of all ready agents. */ all?: boolean }
+  | { kind: "login" }
   | { kind: "resume" }
   | { kind: "auth"; instanceId: string }
   | { kind: "diff"; title: string; diff: DiffResult }
@@ -144,7 +146,12 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
   switch (p.name) {
     case "help": case "?": return ctx.say(HELP_TEXT, "dim");
     case "exit": case "quit": return ctx.exit();
-    case "agents": return ctx.say(agentsText(state), "dim");
+    case "agents": {
+      await ctl.refreshAgents({ probe: "all" });
+      const st = ctl.getState();
+      return ctx.say(agentLines(st.agents, st.session?.activeInstanceId), "dim");
+    }
+    case "login": return ctx.open({ kind: "login" });
     case "agent": {
       if (!p.arg) return ctx.open({ kind: "agent" });
       const id = state.agents.find((a) => a.instanceId === p.arg || a.displayName.toLowerCase() === p.arg.toLowerCase())?.instanceId;
