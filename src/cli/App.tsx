@@ -250,13 +250,14 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     );
   } else if (overlay?.kind === "pick") {
     const o = overlay;
-    overlayEl = <Picker key={o.title} title={o.title} subtitle={o.subtitle} items={o.items} onCancel={close} onSelect={(it) => { close(); attempt(() => o.onPick(it.id)); }} />;
+    overlayEl = <Picker key={o.title} filter title={o.title} subtitle={o.subtitle} items={o.items} onCancel={close} onSelect={(it) => { close(); attempt(() => o.onPick(it.id)); }} />;
   } else if (overlay?.kind === "diff") {
     overlayEl = <DiffView title={overlay.title} diff={overlay.diff} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
   } else if (overlay?.kind === "auth") {
     const id = overlay.instanceId;
     overlayEl = (
       <Picker
+        filter
         title={`Auth method for ${agentName(state, id)}`}
         subtitle="Changing billing mode needs an explicit confirmation."
         items={authItems(ctl, id)}

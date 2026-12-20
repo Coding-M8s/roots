@@ -1,6 +1,7 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import type { AgentView } from "../../core/controller.ts";
 import { BLOCKED_MODEL_NOTE } from "../../harnesses/opencode/index.ts";
+import { accountText } from "../format.ts";
 import { Picker, type PickerItem } from "./Picker.tsx";
 
 export const DEFAULT_MODEL_ID = "__default__";
@@ -34,6 +35,7 @@ export function ModelPicker(p: {
   ];
   return (
     <Picker
+      filter
       title={p.title ?? `Model for ${p.agent?.displayName ?? "agent"}`}
       subtitle={switchNote(p.agent)}
       items={items}
@@ -68,7 +70,20 @@ export function allModelItems(agents: AgentView[], cur?: { agentId?: string | nu
   return out;
 }
 
-/** Models of every ready agent in one filterable list. Agents that are not probed yet are probed on open. */
+/** Rows of the agent menu: ready agents, and a dim row for each agent still being checked. */
+export function agentMenuItems(agents: AgentView[], cur?: { agentId?: string | null; modelId?: string | null }): PickerItem[] {
+  const out: PickerItem[] = [];
+  for (const a of agents) {
+    if (isPending(a)) out.push({ id: `loading${SEP}${a.instanceId}`, label: `checking ${a.displayName}…`, disabled: true });
+    else if (isReady(a)) {
+      const here = a.instanceId === cur?.agentId;
+      out.push({ id: a.instanceId, label: a.displayName, current: here, tag: [here ? cur?.modelId : undefined, accountText(a.auth)].filter(Boolean).join(" · ") || undefined });
+    }
+  }
+  return out;
+}
+
+/** Agent menu first. Enter opens that agent's models; Esc there goes back. Typing in the agent menu also finds models. */
 export function AllModelsPicker(p: {
   agents: AgentView[];
   currentAgentId?: string | null;
@@ -79,14 +94,34 @@ export function AllModelsPicker(p: {
   onCancel: () => void;
   isActive?: boolean;
 }) {
+  const [agentId, setAgentId] = useState<string>();
   useEffect(() => { for (const a of p.agents) if (isPending(a)) p.probe(a.instanceId).catch(() => {}); }, []);
+  const cur = { agentId: p.currentAgentId, modelId: p.currentModelId };
+  const pick = (i: PickerItem) => { const [a, m] = i.id.split(SEP) as [string, string]; p.onSelect(a, m === DEFAULT_MODEL_ID ? undefined : m); };
+  const agent = agentId ? p.agents.find((a) => a.instanceId === agentId) : undefined;
+  if (agent) {
+    return (
+      <Picker
+        key="models"
+        title={`Model for ${agent.displayName}`}
+        subtitle={agent.instanceId === p.currentAgentId ? switchNote(agent) : "Choosing a model switches to this agent."}
+        filter
+        items={allModelItems([agent], cur).filter((i) => !i.header)}
+        onSelect={pick}
+        onCancel={() => setAgentId(undefined)}
+        isActive={p.isActive}
+      />
+    );
+  }
   return (
     <Picker
+      key="agents"
       title="Model"
-      subtitle="Models of every ready agent. Choosing another agent's model switches agent."
+      subtitle="Choose an agent, then a model. Type to find an agent or a model."
       filter
-      items={allModelItems(p.agents, { agentId: p.currentAgentId, modelId: p.currentModelId })}
-      onSelect={(i) => { const [a, m] = i.id.split(SEP) as [string, string]; p.onSelect(a, m === DEFAULT_MODEL_ID ? undefined : m); }}
+      items={agentMenuItems(p.agents, cur)}
+      fallback={allModelItems(p.agents, cur)}
+      onSelect={(i) => (i.id.includes(SEP) ? pick(i) : setAgentId(i.id))}
       onCancel={p.onCancel}
       isActive={p.isActive}
     />

@@ -204,12 +204,13 @@ export function buildLoginEnv(instance: Pick<AgentInstanceConfig, "env" | "claud
   return env;
 }
 
-/** Parse `claude auth status --json`. Only the login flag and method name are read; nothing else is kept. */
-export function parseAuthStatus(stdout: string): { loggedIn: boolean; method?: string } | undefined {
+/** Parse `claude auth status --json`. Only the login flag, method name, email, plan and config folder are read; nothing else is kept. */
+export function parseAuthStatus(stdout: string): { loggedIn: boolean; method?: string; email?: string; plan?: string; folder?: string } | undefined {
   try {
     const d = JSON.parse(stdout);
     if (typeof d?.loggedIn !== "boolean") return undefined;
-    return { loggedIn: d.loggedIn, method: typeof d.authMethod === "string" ? d.authMethod : undefined };
+    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    return { loggedIn: d.loggedIn, method: str(d.authMethod), email: str(d.email), plan: str(d.subscriptionType), folder: str(d.configDirectory) };
   } catch {
     return undefined;
   }
@@ -410,9 +411,13 @@ export class ClaudeAdapter implements AgentAdapter {
       return { ...base, ready: true, detail: "login not verified" };
     }
     const st = parseAuthStatus(r.stdout);
-    if (!st) return { ...base, ready: true, detail: "login not verified" };
+    if (!st) return { ...base, ready: true, detail: "login not verified", ...(this.o.instance.claudeConfigDir ? { account: { folder: this.o.instance.claudeConfigDir } } : {}) };
     if (!st.loggedIn) return { ...base, ready: false, detail: "Not logged in. Run `claude auth login` (or `claude` then /login) with the same CLAUDE_CONFIG_DIR." };
-    return { ...base, ready: true, detail: `Claude Code login found${st.method ? ` (${st.method})` : ""}; Roots only starts the official binary` };
+    const plan = st.plan ? `${st.plan[0]!.toUpperCase()}${st.plan.slice(1)} plan` : undefined;
+    const label = [plan, st.email].filter(Boolean).join(" · ");
+    const folder = this.o.instance.claudeConfigDir ?? st.folder;
+    const account = label || folder ? { ...(label ? { label } : {}), ...(folder ? { folder } : {}) } : undefined;
+    return { ...base, ready: true, detail: `Claude Code login found${st.method ? ` (${st.method})` : ""}; Roots only starts the official binary`, account };
   }
 
   /** Static aliases: spawning the CLI just to list models is not worth it. Not a universal availability claim. */

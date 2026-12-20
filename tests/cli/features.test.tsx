@@ -49,19 +49,23 @@ async function app(opts: Parameters<typeof makeApp>[0] = {}, cwd = "/tmp/proj") 
 
 describe("/model list", () => {
   const two = { mocks: { "mock-b": { models: ["gpt-x", "sonnet-y"] } } };
-  test("lists the models of every ready agent in groups", async () => {
+  test("shows the agents first, then the models of the chosen agent, and Esc goes back", async () => {
     const a = await app(two);
     await a.enter("/model");
+    await a.shows("mock-b");
+    expect(a.r.lastFrame()).not.toContain("gpt-x");
+    await a.type("b");
+    await a.type(KEY.enter);
     await a.shows("gpt-x");
-    const f = a.r.lastFrame()!;
-    expect(f).toContain("mock-1");
-    expect(f.indexOf("mock-a")).toBeLessThan(f.indexOf("mock-1"));
-    expect(f).toContain("mock-b");
+    expect(a.r.lastFrame()).not.toContain("mock-1");
+    await a.type(KEY.esc);
+    await a.shows("Choose an agent");
+    expect(a.r.lastFrame()).not.toContain("gpt-x");
   });
-  test("typing filters across agents", async () => {
+  test("typing a model name in the agent menu finds the model", async () => {
     const a = await app(two);
     await a.enter("/model");
-    await a.shows("gpt-x");
+    await a.shows("mock-b");
     await a.type("SONNET");
     expect(a.r.lastFrame()).toContain("sonnet-y");
     expect(a.r.lastFrame()).not.toContain("gpt-x");
@@ -70,6 +74,9 @@ describe("/model list", () => {
   test("choosing a model of another agent switches agent and model", async () => {
     const a = await app(two);
     await a.enter("/model");
+    await a.shows("mock-b");
+    await a.type("b");
+    await a.type(KEY.enter);
     await a.shows("gpt-x");
     await a.type("gpt");
     await a.type(KEY.enter);

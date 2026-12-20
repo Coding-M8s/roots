@@ -78,6 +78,8 @@ export interface AuthStatus {
   detail: string;
   /** Set when the selected method is blocked by compliance policy. */
   blockedReason?: string;
+  /** Which account the agent is signed in with. Shown on screen only: never logged, stored or sent to an agent. */
+  account?: { label?: string; folder?: string };
 }
 
 /**

@@ -1,6 +1,6 @@
 import React from "react";
 import type { AgentView } from "../../core/controller.ts";
-import { agentBilling, agentStatus, billingLabel } from "../format.ts";
+import { accountText, agentBilling, agentStatus, billingLabel } from "../format.ts";
 import { Picker, type PickerItem } from "./Picker.tsx";
 
 export function agentItems(agents: AgentView[], currentId?: string | null): PickerItem[] {
@@ -13,7 +13,7 @@ export function agentItems(agents: AgentView[], currentId?: string | null): Pick
       label: a.displayName,
       current: a.instanceId === currentId,
       disabled: !st.selectable,
-      tag: `${billingLabel(agentBilling(a))} · ${st.text}${ver}`,
+      tag: `${billingLabel(agentBilling(a))} · ${st.text}${ver}${accountText(a.auth) ? ` · ${accountText(a.auth)}` : ""}`,
       detail: !st.selectable ? `blocked: ${st.reason}` : st.reason && st.text !== "ready" ? st.reason : undefined,
     };
   });
@@ -29,6 +29,7 @@ export function AgentPicker(p: {
 }) {
   return (
     <Picker
+      filter
       title="Switch agent"
       subtitle="Context is handed off to the new agent on your next message."
       items={agentItems(p.agents, p.currentId)}

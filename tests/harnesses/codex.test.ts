@@ -273,6 +273,16 @@ describe("codex adapter", () => {
     expect(srvB.received.some((m) => m.method === "turn/start")).toBe(false);
   });
 
+  test("account comes from account/read; no account when the check fails", async () => {
+    const optedIn: AgentInstanceConfig = { ...base, authMethodId: "chatgpt_login", optedInAuthMethods: ["chatgpt_login"], codexHome: "/home/x/.codex-personal" };
+    const ok = await adapter(server({ account: { type: "chatgpt", email: "person@example.com", planType: "plus" } }), optedIn, {});
+    expect((await ok.getAuthStatus()).account).toEqual({ label: "Plus plan · person@example.com", folder: "/home/x/.codex-personal" });
+    const bad = await adapter(server({ account: null }), optedIn, {});
+    const st = await bad.getAuthStatus();
+    expect(st.ready).toBe(false);
+    expect(st.account).toBeUndefined();
+  });
+
   test("unknown server request gets a JSON-RPC error response (no hang)", async () => {
     const srv = server({
       onTurn: (s) => {
