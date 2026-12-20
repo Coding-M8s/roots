@@ -217,6 +217,8 @@ export interface LimitWindow {
   usedPercent: number;
   /** ms since epoch */
   resetsAt?: number;
+  /** Set when the window counts only one model or family, e.g. "opus" or "gpt-6.2-sol". */
+  model?: string;
 }
 
 // ---------------------------------------------------------------------------
