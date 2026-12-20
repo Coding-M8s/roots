@@ -97,6 +97,8 @@ export interface AcpAdapterConfig {
    * silently run on a stored login). Returns a refusal message or null.
    */
   verifyAuth?(exe: string, env: Record<string, string | undefined>, method: AuthMethodSpec): Promise<string | null>;
+  /** Account text for the screen only (e.g. OpenCode's provider logins). Failure means no account. */
+  account?(): Promise<AuthStatus["account"]>;
   /** ms to wait after session/cancel before killing the child (default 10000). */
   cancelTimeoutMs?: number;
   versionArgs?: string[];
@@ -176,6 +178,13 @@ export class AcpAdapter implements AgentAdapter {
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
+    const st = await this.authStatus();
+    if (!st.ready || !this.cfg.account) return st;
+    const account = await this.cfg.account().catch(() => undefined);
+    return account ? { ...st, account } : st;
+  }
+
+  private async authStatus(): Promise<AuthStatus> {
     const gate = checkAuthAllowed(this.cfg.instance);
     if (!gate.allowed) {
       return { ready: false, methodId: gate.method?.id, mode: gate.method?.mode ?? "unknown", detail: "Blocked by compliance policy", blockedReason: gate.reason };
