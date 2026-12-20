@@ -75,11 +75,14 @@ export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActi
   const start = Math.min(Math.max(0, idx - Math.floor(MAX_VISIBLE / 2)), Math.max(0, items.length - MAX_VISIBLE));
   const shown = items.slice(start, start + MAX_VISIBLE);
   const cur = items[idx];
+  // In a long grouped list, keep the name of the group of the first shown row in view.
+  const group = shown[0]?.header ? undefined : items.slice(0, start).findLast((i) => i.header);
   return (
     <Box flexDirection="column" marginTop={1}>
       <Text bold color={theme().accent}>{title}{filter && q ? <Text color={theme().leaf}>  filter: {q}</Text> : null}</Text>
       {subtitle && <Text dimColor>{subtitle}</Text>}
       {start > 0 && <Text dimColor>  ↑ more</Text>}
+      {group && <Text bold>{group.label}</Text>}
       {shown.map((it, k) => {
         const i = start + k;
         const sel = i === idx;
