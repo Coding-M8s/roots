@@ -29,6 +29,8 @@ export interface PickerProps {
   describe?: (item: PickerItem) => string | undefined;
   /** Typing filters the list; Backspace edits the filter. */
   filter?: boolean;
+  /** Rows to filter instead when the filter text matches no row of `items`. */
+  fallback?: PickerItem[];
 }
 
 /** Rows that match the filter text, with the headers of groups that still have a row. */
@@ -49,14 +51,15 @@ export function filterItems(items: PickerItem[], q: string): PickerItem[] {
 const MAX_VISIBLE = 8;
 
 /** Generic keyboard list. Disabled rows are shown dimmed and skipped by navigation. */
-export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActive = true, describe, filter }: PickerProps) {
+export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActive = true, describe, filter, fallback }: PickerProps) {
   const [q, setQ] = useState("");
-  const items = filter ? filterItems(all, q) : all;
+  const view = (t: string) => { const r = filterItems(all, t); return r.length || !fallback ? r : filterItems(fallback, t); };
+  const items = filter ? view(q) : all;
   const firstEnabled = Math.max(0, items.findIndex((i) => i.current && !i.disabled) >= 0
     ? items.findIndex((i) => i.current && !i.disabled) : items.findIndex((i) => !i.disabled));
   const [idx0, setIdx] = useState(firstEnabled);
   const idx = Math.min(idx0, Math.max(0, items.length - 1));
-  const edit = (n: string) => { setQ(n); setIdx(Math.max(0, filterItems(all, n).findIndex((i) => !i.disabled))); };
+  const edit = (n: string) => { setQ(n); setIdx(Math.max(0, view(n).findIndex((i) => !i.disabled))); };
   const move = (d: 1 | -1) => {
     if (!items.some((i) => !i.disabled)) return;
     let n = idx;

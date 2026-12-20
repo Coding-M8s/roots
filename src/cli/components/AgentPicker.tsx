@@ -29,6 +29,7 @@ export function AgentPicker(p: {
 }) {
   return (
     <Picker
+      filter
       title="Switch agent"
       subtitle="Context is handed off to the new agent on your next message."
       items={agentItems(p.agents, p.currentId)}
