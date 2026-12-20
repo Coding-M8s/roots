@@ -1,3 +1,4 @@
+# The one required check. Keep it one job: see "Tests" in CONTRIBUTING.md before you add to it.
 name: CI
 
 on:
@@ -15,9 +16,8 @@ concurrency:
 
 jobs:
   check:
-    name: Typecheck, test, build (Linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     env:
       # Tests make commits in temporary repositories. A clean runner has no Git identity.
       GIT_AUTHOR_NAME: ci
@@ -30,11 +30,12 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.5
-      - name: Use main as the default branch name
-        run: git config --global init.defaultBranch main
+          bun-version-file: .bun-version
+      - run: git config --global init.defaultBranch main
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # The limit is on purpose. When the tests reach it, remove or join tests. Do not raise it.
       - run: bun test
+        timeout-minutes: 2
       - run: bun run build
       - run: ./dist/roots --version

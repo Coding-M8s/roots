@@ -1,0 +1,36 @@
+name: Bug report
+description: Roots did something wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Remove keys, tokens and private code before you send this. Report security problems privately; see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what Roots did.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `roots doctor` and `roots --version`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and its version
+      description: For example Codex 0.179.0. `roots agents` shows it.
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and terminal

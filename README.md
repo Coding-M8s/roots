@@ -366,7 +366,7 @@ For all login methods, rules and risks, read [docs/provider-compliance.md](docs/
 ```sh
 bunx tsc --noEmit                        # check types
 bun test tests/sessions.test.ts          # run one test file
-bun test                                 # run all tests, no keys necessary
+bun test                                 # run all tests (CI does this for you)
 bun run build                            # make one program file: dist/roots
 bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real prompt
 ```
@@ -378,6 +378,8 @@ bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real promp
 | `src/storage` | SQLite database |
 | `src/config` | Settings and keys |
 | `src/cli` | Terminal interface and commands |
+
+To help with Roots, read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 To add a different ACP agent, run `roots agents add <id> --command <program> --args <arguments>`. Then opt in to its login method.
 
