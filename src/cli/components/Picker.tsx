@@ -48,7 +48,7 @@ export function filterItems(items: PickerItem[], q: string): PickerItem[] {
   return out;
 }
 
-const MAX_VISIBLE = 8;
+const MAX_VISIBLE = 10;
 
 /** Generic keyboard list. Disabled rows are shown dimmed and skipped by navigation. */
 export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActive = true, describe, filter, fallback }: PickerProps) {
@@ -91,11 +91,12 @@ export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActi
         const sel = i === idx;
         return (
           <Box key={it.id} flexDirection="column">
-            <Text dimColor={it.disabled && !it.header} bold={it.header} color={sel && !it.disabled ? theme().leaf : undefined}>
+            <Text dimColor={!sel && !it.header} bold={it.header} color={sel && !it.disabled ? theme().leaf : undefined}>
               {it.header ? "" : sel ? "❯ " : "  "}{it.label}{it.current ? " (current)" : ""}
               {it.tag ? <Text dimColor> {it.tag}</Text> : null}
             </Text>
-            {it.detail ? <Text dimColor wrap="truncate-end">    {it.detail}</Text> : null}
+            {/* Second lines only for the highlighted row and rows that cannot be chosen (they say why), so the list stays short. */}
+            {it.detail && (sel || (it.disabled && !it.header)) ? <Text dimColor wrap="truncate-end">    {it.detail}</Text> : null}
           </Box>
         );
       })}

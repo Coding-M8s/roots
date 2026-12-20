@@ -27,10 +27,11 @@ export function ModelPicker(p: {
 }) {
   const models = (p.agent?.models ?? []).filter((m) => !m.description?.includes(BLOCKED_MODEL_NOTE));
   const items: PickerItem[] = [
-    { id: DEFAULT_MODEL_ID, label: "default", tag: "agent's own default", current: !p.currentModelId },
+    // The agent's own "default" row (Claude lists one) replaces Roots' generic one.
+    ...(models.some((m) => m.id === "default") ? [] : [{ id: DEFAULT_MODEL_ID, label: "default", tag: "agent's own default", current: !p.currentModelId }]),
     ...models.map((m) => ({
-      id: m.id, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
-      detail: m.description, current: m.id === p.currentModelId,
+      id: m.id === "default" ? DEFAULT_MODEL_ID : m.id, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
+      detail: m.description, current: m.id === "default" ? !p.currentModelId || p.currentModelId === "default" : m.id === p.currentModelId,
     })),
   ];
   return (
@@ -58,12 +59,12 @@ export function allModelItems(agents: AgentView[], cur?: { agentId?: string | nu
     if (!isReady(a)) continue;
     const here = a.instanceId === cur?.agentId;
     out.push({ id: `head${SEP}${a.instanceId}`, label: a.displayName, header: true, disabled: true });
-    out.push({ id: `${a.instanceId}${SEP}${DEFAULT_MODEL_ID}`, label: "default", tag: "agent's own default", current: here && !cur?.modelId, search: `${a.displayName} default` });
+    if (!a.models.some((m) => m.id === "default")) out.push({ id: `${a.instanceId}${SEP}${DEFAULT_MODEL_ID}`, label: "default", tag: "agent's own default", current: here && !cur?.modelId, search: `${a.displayName} default` });
     for (const m of a.models) {
       if (m.description?.includes(BLOCKED_MODEL_NOTE)) continue;
       out.push({
-        id: `${a.instanceId}${SEP}${m.id}`, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
-        detail: m.description, current: here && m.id === cur?.modelId, search: `${a.displayName} ${m.id} ${m.displayName ?? ""}`,
+        id: `${a.instanceId}${SEP}${m.id === "default" ? DEFAULT_MODEL_ID : m.id}`, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
+        detail: m.description, current: here && (m.id === "default" ? !cur?.modelId || cur.modelId === "default" : m.id === cur?.modelId), search: `${a.displayName} ${m.id} ${m.displayName ?? ""}`,
       });
     }
   }
