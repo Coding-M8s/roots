@@ -155,6 +155,12 @@ Do you keep Claude in a different folder? Tell Roots:
 roots agents set claude claudeConfigDir ~/.claude-personal
 ```
 
+Do you have more than one Codex account? Choose the folder of the one to use:
+
+```sh
+roots agents set codex codexHome ~/.codex-personal
+```
+
 ## Step 3: Use Roots
 
 Always start Roots in the folder of your project.
@@ -282,6 +288,10 @@ Each agent then starts this MCP server. Roots keeps the secret in the password s
 
 An agent can also give work to your other agents. This is off by default, because it uses their plans or credit. To turn it on, run `roots tasks on`.
 
+### Change the colors
+
+Type `/theme light` for a white terminal, or `/theme none` for no colors. The default is `dark`. Roots also uses no colors when the `NO_COLOR` variable is set.
+
 ### See what you use
 
 Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. Roots counts only work that you do in Roots.
@@ -300,7 +310,9 @@ Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. R
 | `This Claude session no longer exists` | Send your message again. Roots starts a new session with your conversation. |
 | You want to see all login methods | Run `roots auth`. |
 | You do not know what is wrong | Run `roots doctor`. |
+| `cannot tell which kind of server` | Your Git server has its own name. Run `roots host git.example.com github` or `roots host git.example.com gitlab`. |
 | An agent does not see a new MCP server or skill | Type `/reconnect`. |
+| OpenCode ignores the `opencode.json` of your project | This is correct. A project could use it to turn off the questions. Put your settings in `~/.config/opencode/opencode.json`. `AGENTS.md` still works. |
 | Codex now asks before it changes files | This is the new default. Type `/access edits`. |
 
 ## Update or remove Roots
@@ -322,23 +334,22 @@ To delete a saved key, run `roots auth delete-key OPENAI_API_KEY`. Use the name 
 
 ## What is tested
 
-"Tested live" means that we used the real agent. The other agents have automated tests only.
+"Tested live" means that we used the real agent on Linux. The other parts have automated tests with a simulated agent only.
 
-| Agent | Tested live (Linux) |
+| Agent | Tested live |
 |---|---|
-| Grok Build (Cursor) | Yes: prompts, file changes and agent switches, before the latest changes |
-| OpenCode | Yes: prompts, and a switch from Cursor, before the latest changes |
-| Codex | Partly: it starts and lists models. No prompt was sent. |
-| Claude Code | No |
-| Grok Build (xAI CLI) | Partly: it starts. No prompt was sent. |
+| Claude Code | Yes, with a plan login: prompts, questions before changes, `/access edits`, corrections during a turn, questions from the agent, images, stop, resume, `/compact`, `/limits`, and switches to and from Codex |
+| Codex | Yes, with a plan login: the same list, without questions from the agent |
+| OpenCode | Yes, with a free model: prompts, questions before changes, `/access edits` and resume |
+| Grok Build (Cursor) | Prompts, file changes and agent switches, before the latest changes |
+| Grok Build (xAI CLI) | It starts. No prompt was sent. |
 | Antigravity | No. We did not have the `agy` program. |
 
-The new functions have automated tests with a simulated agent. These parts are not yet tested with a real agent or service:
+Not tested live yet:
 
-- access levels, corrections during a turn, questions, images, plan limits and the compact command
+- access levels `auto` and `full`
+- schedules, `/goal` and work between agents
 - pull requests and issues on GitHub and GitLab
-
-With the real Codex program we tested only that it accepts the access level and starts a shared MCP server.
 
 ## Your data and your accounts
 
