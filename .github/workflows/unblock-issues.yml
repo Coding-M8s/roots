@@ -1,0 +1,51 @@
+name: Unblock issues
+
+# When an issue closes, take the "blocked" label off every open issue whose
+# blocked-by links are now all closed. An issue labeled blocked with no
+# blocked-by links keeps its label, since someone set it by hand. The daily
+# run and the manual trigger catch anything an event missed.
+on:
+  issues:
+    types: [closed, reopened]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: unblock-issues
+  cancel-in-progress: false
+
+permissions:
+  issues: write
+
+jobs:
+  unblock:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Remove blocked label from unblocked issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          gh api graphql --paginate -F owner="$OWNER" -F repo="$REPO" -f query='
+            query($owner: String!, $repo: String!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) {
+                issues(states: OPEN, labels: ["blocked"], first: 50, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number
+                    blockedBy(first: 50) { totalCount nodes { state } }
+                  }
+                }
+              }
+            }' \
+            --jq '.data.repository.issues.nodes[]
+                  | select(.blockedBy.totalCount > 0)
+                  | select(all(.blockedBy.nodes[]; .state == "CLOSED"))
+                  | .number' |
+          while read -r number; do
+            echo "Unblocking #$number"
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label blocked
+          done

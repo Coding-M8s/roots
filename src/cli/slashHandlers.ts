@@ -1,0 +1,235 @@
+/** Slash command execution. UI-agnostic: talks to the controller and a small context. */
+import type { ControllerState, RootsController } from "../core/controller.ts";
+import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
+import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
+import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
+import { agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
+import type { Tone } from "./transcript.ts";
+import type { DiffResult } from "../core/git.ts";
+import type { SessionPool } from "../core/pool.ts";
+import type { Attachment } from "../core/types.ts";
+import type { PickerItem } from "./components/Picker.tsx";
+import { editHosts } from "../core/hosting.ts";
+import { openPicker, runSessionCommand } from "./sessionCommands.ts";
+
+export type Overlay =
+  | { kind: "agent" }
+  | { kind: "model"; agentId: string; switchAgent: boolean }
+  | { kind: "resume" }
+  | { kind: "auth"; instanceId: string }
+  | { kind: "diff"; title: string; diff: DiffResult }
+  | { kind: "pick"; title: string; subtitle?: string; items: PickerItem[]; onPick: (id: string) => unknown }
+  | { kind: "confirm"; message: string; onYes: () => void | Promise<void> };
+
+export interface SlashCtx {
+  /** The open session's controller. After pool.open/newSession use pool.current. */
+  ctl: RootsController;
+  pool: SessionPool;
+  /** Put text in the composer, after anything already typed. */
+  compose: (text: string) => void;
+  addAttachment: (a: Attachment) => void;
+  /** Print the session again after its history changed. */
+  redraw: () => void;
+  runProjectCommand: (name: string, command: string, cwd: string) => void;
+  cwd: string;
+  dataDir: string;
+  dbPath: string;
+  say: (text: string, tone?: Tone) => void;
+  open: (o: Overlay) => void;
+  clear: () => void;
+  exit: () => void;
+}
+
+export const HELP_TEXT = [
+  "Commands",
+  ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
+  "",
+  "Keys",
+  "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
+  "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
+  "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
+  "  Up/Down history · Ctrl+C clear input, twice to exit",
+  "  //name sends the agent's own command /name",
+].join("\n");
+
+export function agentsText(state: ControllerState): string {
+  return table(
+    ["", "ID", "NAME", "INSTALLED", "AUTH", "BILLING", "STATUS"],
+    state.agents.map((a) => {
+      const st = agentStatus(a);
+      return [
+        a.instanceId === state.session?.activeInstanceId ? "*" : "",
+        a.instanceId, a.displayName,
+        a.availability?.installed ? `yes${a.availability.version ? " " + a.availability.version : ""}` : "no",
+        a.auth ? (a.auth.ready ? "ready" : "not ready") : "-",
+        billingLabel(agentBilling(a)),
+        st.text === "ready" ? "ok" : `${st.text}${st.reason ? `: ${st.reason}` : ""}`,
+      ];
+    }),
+  );
+}
+
+export function modelsText(state: ControllerState, instanceId?: string | null): string {
+  const a = findAgent(state, instanceId ?? state.session?.activeInstanceId);
+  if (!a) return "No agent selected.";
+  if (!a.models.length) return `${a.displayName}: no models listed${a.blockedReason ? ` (blocked: ${a.blockedReason})` : a.auth && !a.auth.ready ? ` (${a.auth.detail})` : ""}.`;
+  const cur = state.session?.activeModelId;
+  return [`Models for ${a.displayName}:`, ...a.models.map((m) => `  ${m.id === cur ? "*" : " "} ${m.id}${m.displayName && m.displayName !== m.id ? ` — ${m.displayName}` : ""}${m.isDefault ? " (default)" : ""}`)].join("\n");
+}
+
+/** Auth methods for one instance with compliance status and evidence. */
+export function authText(ctl: RootsController, instanceId: string): string {
+  const inst = ctl.config.getInstance(instanceId);
+  if (!inst) return `Unknown agent "${instanceId}".`;
+  const sel = inst.authMethodId ?? defaultAuthMethodId(inst.driverId);
+  const lines = [`${inst.displayName} (${inst.id}) auth methods:`];
+  for (const m of AUTH_METHODS[inst.driverId] ?? []) {
+    const opted = (inst.optedInAuthMethods ?? []).includes(m.id);
+    const flag = m.compliance === "restricted" ? "restricted (disabled)" : m.compliance === "unclear" ? (opted ? "unclear (opted in)" : "unclear (off, opt-in required)") : "permitted";
+    lines.push(`  ${m.id === sel ? "*" : " "} ${m.id}  ${billingLabel(m.mode)}  ${flag}`, `      ${m.label}`, `      evidence: ${m.evidence}`);
+  }
+  return lines.join("\n");
+}
+
+export function authItems(ctl: RootsController, instanceId: string) {
+  const inst = ctl.config.getInstance(instanceId);
+  if (!inst) return [];
+  const sel = inst.authMethodId ?? defaultAuthMethodId(inst.driverId);
+  return (AUTH_METHODS[inst.driverId] ?? []).map((m) => {
+    const opted = (inst.optedInAuthMethods ?? []).includes(m.id);
+    const blocked = m.compliance === "restricted" || (m.compliance === "unclear" && !opted);
+    return {
+      id: m.id, label: m.label, current: m.id === sel, disabled: blocked,
+      tag: `${billingLabel(m.mode)} ${m.compliance}${blocked ? (m.compliance === "restricted" ? " · disabled" : " · opt-in required") : ""}`,
+      detail: m.evidence,
+    };
+  });
+}
+
+/** Apply a chosen auth method. Different billing mode requires an explicit confirm step. */
+export async function chooseAuth(ctx: SlashCtx, instanceId: string, methodId: string) {
+  const inst = ctx.ctl.config.getInstance(instanceId);
+  if (!inst) return ctx.say(`Unknown agent "${instanceId}".`, "error");
+  const next = findAuthMethod(inst.driverId, methodId);
+  const prev = findAuthMethod(inst.driverId, inst.authMethodId ?? defaultAuthMethodId(inst.driverId));
+  if (!next) return ctx.say(`Unknown auth method "${methodId}".`, "error");
+  const apply = async (confirm: boolean) => {
+    try {
+      ctx.ctl.config.setAuthMethod(instanceId, methodId, { confirmBillingChange: confirm });
+      await ctx.ctl.refreshAgents({ probe: [instanceId] });
+      ctx.say(`${inst.displayName}: auth method set to ${next.label} ${billingLabel(next.mode)}.`);
+      if (methodId === "chatgpt_siwc") ctx.say(`Sign in from a terminal with: roots auth login ${instanceId}`);
+    } catch (e) {
+      ctx.say(e instanceof Error ? e.message : String(e), "error");
+    }
+  };
+  if (prev && prev.mode !== next.mode && prev.mode !== "unknown") {
+    ctx.open({
+      kind: "confirm",
+      message: `Billing mode would change from ${billingLabel(prev.mode)} to ${billingLabel(next.mode)} for ${inst.displayName}. Switch?`,
+      onYes: () => apply(true),
+    });
+  } else {
+    await apply(false);
+  }
+}
+
+export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
+  const p = parseSlash(line);
+  if (!p) return ctx.say("Not a command.", "error");
+  const { ctl } = ctx;
+  const state = ctl.getState();
+  const sess = state.session;
+  switch (p.name) {
+    case "help": case "?": return ctx.say(HELP_TEXT, "dim");
+    case "exit": case "quit": return ctx.exit();
+    case "agents": return ctx.say(agentsText(state), "dim");
+    case "agent": {
+      if (!p.arg) return ctx.open({ kind: "agent" });
+      const id = state.agents.find((a) => a.instanceId === p.arg || a.displayName.toLowerCase() === p.arg.toLowerCase())?.instanceId;
+      if (!id) return ctx.say(`Unknown agent "${p.arg}". /agents lists them.`, "error");
+      const ok = await ctl.switchAgent(id);
+      return ok ? ctx.say(`Switched to ${agentName(ctl.getState(), id)}. Context will be handed off on your next message.`, "dim") : undefined;
+    }
+    case "models": {
+      const id = sess?.activeInstanceId;
+      if (id) await ctl.probeAgent(id); // lazy: only the active agent's models
+      return ctx.say(modelsText(ctl.getState()), "dim");
+    }
+    case "model": {
+      const id = sess?.activeInstanceId;
+      if (!id) return ctx.say("No agent selected. Use /agent.", "error");
+      if (!p.arg) return ctx.open({ kind: "model", agentId: id, switchAgent: false });
+      if (p.arg.toLowerCase() === "default") { await ctl.clearModel(); return ctx.say("Model reset to the agent's default.", "dim"); }
+      await ctl.setModel(p.arg);
+      return ctx.say(`Model set to ${p.arg}.`, "dim");
+    }
+    case "new": await ctx.pool.newSession(sess?.homePath ?? sess?.projectPath ?? ctx.cwd); return;
+    case "resume": {
+      if (!p.arg) { openPicker(ctx, {}); return; }
+      await ctx.pool.open(p.arg);
+      return;
+    }
+    case "sessions": openPicker(ctx, p.arg ? { search: p.arg } : {}); return;
+    case "status": {
+      if (!sess) return ctx.say("No session.", "error");
+      const a = findAgent(state, sess.activeInstanceId);
+      const maps = ctl.nativeMappings();
+      return ctx.say([
+        `session   ${sess.id}  "${sess.title}"`,
+        `project   ${sess.homePath ?? sess.projectPath}`,
+        ...(sess.branch ? [`worktree  ${sess.projectPath} (branch ${sess.branch})`] : []),
+        `access    ${sess.access}`,
+        ...(sess.prUrl ? [`pull req  ${sess.prUrl}`] : []),
+        `agent     ${agentName(state, sess.activeInstanceId)}`,
+        `model     ${sess.activeModelId ?? "default"}`,
+        `billing   ${billingLabel(agentBilling(a))}`,
+        `auth      ${a?.blockedReason ? `blocked: ${a.blockedReason}` : a?.auth ? `${a.auth.ready ? "ready" : "not ready"} (${a.auth.detail})` : "unknown"}`,
+        `native sessions mapped: ${maps.length}${maps.length ? " (" + maps.map((m) => m.instanceId).join(", ") + ")" : ""}`,
+      ].join("\n"), "dim");
+    }
+    case "auth": {
+      const id = p.arg || sess?.activeInstanceId;
+      if (!id) return ctx.say("No agent selected.", "error");
+      if (!ctl.config.getInstance(id)) return ctx.say(`Unknown agent "${id}".`, "error");
+      ctx.say(authText(ctl, id), "dim");
+      return ctx.open({ kind: "auth", instanceId: id });
+    }
+    case "theme": {
+      const cur = ctl.config.preferences.get<string>("theme");
+      if (!p.arg) return ctx.say(`Theme: ${themeName()}${noColor() ? " (NO_COLOR is set)" : ""}. Choose: ${THEME_NAMES.join(", ")}. /theme <name> saves it.`, "dim");
+      const name = parseTheme(p.arg);
+      ctl.config.preferences.set("theme", name);
+      setTheme(name);
+      return ctx.say(`Theme: ${name}${noColor() ? ". NO_COLOR is set, so there are no colors." : name === cur ? "" : ". Text already on screen keeps its colors."}`, "dim");
+    }
+    case "host": {
+      try { return ctx.say(editHosts(ctl.config.preferences, p.arg ? p.arg.split(/\s+/) : []), "dim"); }
+      catch (e) { return ctx.say(e instanceof Error ? e.message : String(e), "error"); }
+    }
+    case "config": {
+      const inst = ctl.config.listInstances().map((i) => [i.id, i.driverId, i.authMethodId ?? "-", (i.optedInAuthMethods ?? []).join(",") || "-", i.enabled === false ? "disabled" : "enabled"]);
+      return ctx.say([`data dir  ${ctx.dataDir}`, `database  ${ctx.dbPath}`, "", table(["INSTANCE", "DRIVER", "AUTH METHOD", "OPTED IN", ""], inst)].join("\n"), "dim");
+    }
+    case "permissions":
+      return ctx.say([
+        "Every session starts with access level ask: the agent asks before it edits files or runs commands.",
+        "Esc denies. /access changes the level for this session only. Full access needs a confirmation each time.",
+        "Claude and Codex enforce the level themselves. For the other agents, Roots answers their requests for you:",
+        "with edits it accepts only edits of files inside the project, with full it accepts everything.",
+      ].join("\n"), "dim");
+    case "rename": {
+      if (!sess) return ctx.say("No session.", "error");
+      if (!p.arg) return ctx.say("Usage: /rename <title>", "error");
+      ctl.renameSession(sess.id, p.arg);
+      return ctx.say(`Session renamed to "${p.arg}".`, "dim");
+    }
+    case "clear": return ctx.clear();
+    default: {
+      if (await runSessionCommand(ctx, p.name, p.arg)) return;
+      // Not ours: the agent may know it.
+      if ((await ctl.agentCommands()).some((c) => c.name === p.name)) { void ctl.submit(line.trim(), { raw: true }).catch((e) => ctx.say(String(e), "error")); return; }
+      return ctx.say(`Unknown command /${p.name}. Try /help. If it is the agent's own command, type //${p.name}.`, "error");
+    }
+  }
+}

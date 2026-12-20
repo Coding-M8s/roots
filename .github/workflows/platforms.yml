@@ -1,0 +1,43 @@
+# macOS once a week, macOS and Windows by hand. Not a required check, so it never blocks a pull request.
+# Windows joins the weekly run when issue 19 is done. Until then it would fail each week and people would ignore it.
+name: Platforms
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/platforms.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15","windows-2025"]' || '["macos-15"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      GIT_AUTHOR_NAME: ci
+      GIT_AUTHOR_EMAIL: ci@example.com
+      GIT_COMMITTER_NAME: ci
+      GIT_COMMITTER_EMAIL: ci@example.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: git config --global init.defaultBranch main
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: ./dist/roots --version
+      - run: bun test
