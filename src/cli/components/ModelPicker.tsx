@@ -6,6 +6,30 @@ import { Picker, type PickerItem } from "./Picker.tsx";
 
 export const DEFAULT_MODEL_ID = "__default__";
 
+const PROVIDERS: Record<string, string> = {
+  openrouter: "OpenRouter", opencode: "OpenCode Zen", openai: "OpenAI", anthropic: "Anthropic", google: "Google",
+  ollama: "Ollama (local)", xai: "xAI", "github-copilot": "GitHub Copilot", groq: "Groq", mistral: "Mistral", deepseek: "DeepSeek",
+};
+const AGENT_PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", antigravity: "Google" };
+
+/** Who serves a model, and through which agent: "Anthropic via Claude Code", "OpenRouter via OpenCode". */
+export function modelSource(a: Pick<AgentView, "driverId" | "displayName">, modelId: string): { provider: string; name: string } {
+  const slash = modelId.indexOf("/");
+  if (a.driverId === "opencode" && slash > 0) {
+    const p = modelId.slice(0, slash);
+    return { provider: `${PROVIDERS[p] ?? p} via ${a.displayName}`, name: modelId.slice(slash + 1) };
+  }
+  const p = AGENT_PROVIDER[a.driverId];
+  return { provider: p ? `${p} via ${a.displayName}` : a.displayName, name: modelId };
+}
+
+/** Row text of a model: its name, then the provider. The id goes in the second line. */
+function modelRow(a: Pick<AgentView, "driverId" | "displayName">, m: { id: string; displayName?: string; description?: string }) {
+  const src = modelSource(a, m.id);
+  const label = m.displayName && m.displayName !== m.id ? m.displayName : src.name;
+  return { label, tag: src.provider, detail: [m.description, m.id].filter(Boolean).join(" · "), search: `${label} ${m.id} ${src.provider}` };
+}
+
 export function switchNote(agent: AgentView | undefined): string {
   const c = agent?.capabilities;
   if (!c) return "Model switching support unknown.";
@@ -30,8 +54,7 @@ export function ModelPicker(p: {
     // The agent's own "default" row (Claude lists one) replaces Roots' generic one.
     ...(models.some((m) => m.id === "default") ? [] : [{ id: DEFAULT_MODEL_ID, label: "default", tag: "agent's own default", current: !p.currentModelId }]),
     ...models.map((m) => ({
-      id: m.id === "default" ? DEFAULT_MODEL_ID : m.id, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
-      detail: m.description, current: m.id === "default" ? !p.currentModelId || p.currentModelId === "default" : m.id === p.currentModelId,
+      id: m.id === "default" ? DEFAULT_MODEL_ID : m.id, ...modelRow(p.agent!, m), current: m.id === "default" ? !p.currentModelId || p.currentModelId === "default" : m.id === p.currentModelId,
     })),
   ];
   return (
@@ -63,8 +86,7 @@ export function allModelItems(agents: AgentView[], cur?: { agentId?: string | nu
     for (const m of a.models) {
       if (m.description?.includes(BLOCKED_MODEL_NOTE)) continue;
       out.push({
-        id: `${a.instanceId}${SEP}${m.id === "default" ? DEFAULT_MODEL_ID : m.id}`, label: m.displayName || m.id, tag: m.displayName && m.displayName !== m.id ? m.id : undefined,
-        detail: m.description, current: here && (m.id === "default" ? !cur?.modelId || cur.modelId === "default" : m.id === cur?.modelId), search: `${a.displayName} ${m.id} ${m.displayName ?? ""}`,
+        id: `${a.instanceId}${SEP}${m.id === "default" ? DEFAULT_MODEL_ID : m.id}`, ...modelRow(a, m), current: here && (m.id === "default" ? !cur?.modelId || cur.modelId === "default" : m.id === cur?.modelId),
       });
     }
   }

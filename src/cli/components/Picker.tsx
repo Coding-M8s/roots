@@ -62,8 +62,10 @@ export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActi
   const edit = (n: string) => { setQ(n); setIdx(Math.max(0, view(n).findIndex((i) => !i.disabled))); };
   const move = (d: 1 | -1) => {
     if (!items.some((i) => !i.disabled)) return;
-    let n = idx;
-    do { n = (n + d + items.length) % items.length; } while (items[n]!.disabled);
+    // Stops at the first and last row; it does not wrap around.
+    let n = idx + d;
+    while (n >= 0 && n < items.length && items[n]!.disabled) n += d;
+    if (n < 0 || n >= items.length) return;
     setIdx(n);
   };
   useInput((input, key) => {
