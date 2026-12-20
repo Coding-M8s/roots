@@ -14,7 +14,7 @@ import { openPicker, runSessionCommand } from "./sessionCommands.ts";
 
 export type Overlay =
   | { kind: "agent" }
-  | { kind: "model"; agentId: string; switchAgent: boolean }
+  | { kind: "model"; agentId: string; switchAgent: boolean; /** One list of all ready agents. */ all?: boolean }
   | { kind: "resume" }
   | { kind: "auth"; instanceId: string }
   | { kind: "diff"; title: string; diff: DiffResult }
@@ -159,7 +159,7 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
     case "model": {
       const id = sess?.activeInstanceId;
       if (!id) return ctx.say("No agent selected. Use /agent.", "error");
-      if (!p.arg) return ctx.open({ kind: "model", agentId: id, switchAgent: false });
+      if (!p.arg) return ctx.open({ kind: "model", agentId: id, switchAgent: false, all: true });
       if (p.arg.toLowerCase() === "default") { await ctl.clearModel(); return ctx.say("Model reset to the agent's default.", "dim"); }
       await ctl.setModel(p.arg);
       return ctx.say(`Model set to ${p.arg}.`, "dim");

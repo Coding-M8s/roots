@@ -47,6 +47,37 @@ async function app(opts: Parameters<typeof makeApp>[0] = {}, cwd = "/tmp/proj") 
   return { ...t, pool, r, type, enter, shows };
 }
 
+describe("/model list", () => {
+  const two = { mocks: { "mock-b": { models: ["gpt-x", "sonnet-y"] } } };
+  test("lists the models of every ready agent in groups", async () => {
+    const a = await app(two);
+    await a.enter("/model");
+    await a.shows("gpt-x");
+    const f = a.r.lastFrame()!;
+    expect(f).toContain("mock-1");
+    expect(f.indexOf("mock-a")).toBeLessThan(f.indexOf("mock-1"));
+    expect(f).toContain("mock-b");
+  });
+  test("typing filters across agents", async () => {
+    const a = await app(two);
+    await a.enter("/model");
+    await a.shows("gpt-x");
+    await a.type("SONNET");
+    expect(a.r.lastFrame()).toContain("sonnet-y");
+    expect(a.r.lastFrame()).not.toContain("gpt-x");
+    expect(a.r.lastFrame()).not.toContain("mock-1");
+  });
+  test("choosing a model of another agent switches agent and model", async () => {
+    const a = await app(two);
+    await a.enter("/model");
+    await a.shows("gpt-x");
+    await a.type("gpt");
+    await a.type(KEY.enter);
+    await waitFor(() => a.ctl.getState().session?.activeInstanceId === "mock-b");
+    expect(a.ctl.getState().session?.activeModelId).toBe("gpt-x");
+  });
+});
+
 describe("composer during a turn", () => {
   test("Enter queues, Esc stops the turn and keeps the queue, /queue go sends it", async () => {
     const a = await app({ mocks: { "mock-a": { script: { holdUntilAbort: true } } } });

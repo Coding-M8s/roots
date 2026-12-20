@@ -12,6 +12,10 @@ export interface PickerItem {
   /** Visible but cannot be selected. */
   disabled?: boolean;
   current?: boolean;
+  /** Group title row. Cannot be selected; hidden by a filter when no row under it matches. */
+  header?: boolean;
+  /** Text the filter looks at. Without it the label is used. */
+  search?: string;
 }
 
 export interface PickerProps {
@@ -23,15 +27,36 @@ export interface PickerProps {
   isActive?: boolean;
   /** Dim line under the list describing the highlighted row. */
   describe?: (item: PickerItem) => string | undefined;
+  /** Typing filters the list; Backspace edits the filter. */
+  filter?: boolean;
+}
+
+/** Rows that match the filter text, with the headers of groups that still have a row. */
+export function filterItems(items: PickerItem[], q: string): PickerItem[] {
+  const s = q.trim().toLowerCase();
+  if (!s) return items;
+  const out: PickerItem[] = [];
+  let head: PickerItem | undefined;
+  for (const it of items) {
+    if (it.header) { head = it; continue; }
+    if (it.disabled || !(it.search ?? it.label).toLowerCase().includes(s)) continue;
+    if (head) { out.push(head); head = undefined; }
+    out.push(it);
+  }
+  return out;
 }
 
 const MAX_VISIBLE = 8;
 
 /** Generic keyboard list. Disabled rows are shown dimmed and skipped by navigation. */
-export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = true, describe }: PickerProps) {
+export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActive = true, describe, filter }: PickerProps) {
+  const [q, setQ] = useState("");
+  const items = filter ? filterItems(all, q) : all;
   const firstEnabled = Math.max(0, items.findIndex((i) => i.current && !i.disabled) >= 0
     ? items.findIndex((i) => i.current && !i.disabled) : items.findIndex((i) => !i.disabled));
-  const [idx, setIdx] = useState(firstEnabled);
+  const [idx0, setIdx] = useState(firstEnabled);
+  const idx = Math.min(idx0, Math.max(0, items.length - 1));
+  const edit = (n: string) => { setQ(n); setIdx(Math.max(0, filterItems(all, n).findIndex((i) => !i.disabled))); };
   const move = (d: 1 | -1) => {
     if (!items.some((i) => !i.disabled)) return;
     let n = idx;
@@ -43,6 +68,8 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
     else if (key.downArrow || (key.ctrl && input === "n") || key.tab) move(1);
     else if (key.return) { const it = items[idx]; if (it && !it.disabled) onSelect(it); }
     else if (key.escape || (key.ctrl && input === "c")) onCancel();
+    else if (filter && (key.backspace || key.delete)) edit(q.slice(0, -1));
+    else if (filter && input && !key.ctrl && !key.meta) edit(q + input);
   }, { isActive });
 
   const start = Math.min(Math.max(0, idx - Math.floor(MAX_VISIBLE / 2)), Math.max(0, items.length - MAX_VISIBLE));
@@ -50,7 +77,7 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
   const cur = items[idx];
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text bold color={theme().accent}>{title}</Text>
+      <Text bold color={theme().accent}>{title}{filter && q ? <Text color={theme().leaf}>  filter: {q}</Text> : null}</Text>
       {subtitle && <Text dimColor>{subtitle}</Text>}
       {start > 0 && <Text dimColor>  ↑ more</Text>}
       {shown.map((it, k) => {
@@ -58,8 +85,8 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
         const sel = i === idx;
         return (
           <Box key={it.id} flexDirection="column">
-            <Text dimColor={it.disabled} color={sel && !it.disabled ? theme().leaf : undefined}>
-              {sel ? "❯ " : "  "}{it.label}{it.current ? " (current)" : ""}
+            <Text dimColor={it.disabled && !it.header} bold={it.header} color={sel && !it.disabled ? theme().leaf : undefined}>
+              {it.header ? "" : sel ? "❯ " : "  "}{it.label}{it.current ? " (current)" : ""}
               {it.tag ? <Text dimColor> {it.tag}</Text> : null}
             </Text>
             {it.detail ? <Text dimColor wrap="truncate-end">    {it.detail}</Text> : null}
@@ -68,7 +95,8 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
       })}
       {start + MAX_VISIBLE < items.length && <Text dimColor>  ↓ more</Text>}
       {cur && describe?.(cur) ? <Text dimColor wrap="truncate-end">{describe(cur)}</Text> : null}
-      <Text dimColor>↑/↓ select · enter confirm · esc cancel</Text>
+      {filter && !items.length ? <Text dimColor>  No match.</Text> : null}
+      <Text dimColor>{filter ? "type to filter · " : ""}↑/↓ select · enter confirm · esc cancel</Text>
     </Box>
   );
 }
