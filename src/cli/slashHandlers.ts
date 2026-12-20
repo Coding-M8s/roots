@@ -13,6 +13,9 @@ import { editHosts } from "../core/hosting.ts";
 import { agentLines } from "./login.ts";
 import { openPicker, runSessionCommand } from "./sessionCommands.ts";
 
+/** A probe younger than this is reused by menus. */
+export const PROBE_FRESH_MS = 30_000;
+
 export type Overlay =
   | { kind: "agent" }
   | { kind: "model"; agentId: string; switchAgent: boolean; /** One list of all ready agents. */ all?: boolean }
@@ -139,7 +142,10 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
     case "help": case "?": return ctx.say(HELP_TEXT, "dim");
     case "exit": case "quit": return ctx.exit();
     case "agents": {
-      await ctl.refreshAgents({ probe: "all" });
+      // Results younger than 30 s are reused. Older ones show as they are and refresh behind. Only an agent we know nothing about is waited for.
+      const unknown = (a: ControllerState["agents"][number]) => a.allowed && !a.error && (!a.availability || (a.availability.installed && !a.auth));
+      const runs = ctl.getState().agents.map((a) => ({ a, p: ctl.probeAgent(a.instanceId, { maxAgeMs: PROBE_FRESH_MS }).catch(() => undefined) }));
+      await Promise.all(runs.filter((r) => unknown(r.a)).map((r) => r.p));
       const st = ctl.getState();
       return ctx.say(agentLines(st.agents, st.session?.activeInstanceId), "dim");
     }
@@ -154,7 +160,7 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
     case "models": {
       const id = sess?.activeInstanceId;
       if (!id) return ctx.say("No agent selected. Use /agent.", "error");
-      await ctl.probeAgent(id); // lazy: only the active agent's models
+      void ctl.probeAgent(id, { maxAgeMs: PROBE_FRESH_MS }).catch(() => {}); // fills the open list in
       return ctx.open({ kind: "model", agentId: id, switchAgent: false });
     }
     case "model": {

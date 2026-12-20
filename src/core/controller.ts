@@ -133,6 +133,9 @@ export const toView = (s: SessionRow, prev?: string): SessionView => ({
   id: s.id, projectPath: s.projectPath, title: s.title, activeInstanceId: s.activeInstanceId, activeModelId: s.activeModelId, previousInstanceId: prev,
   access: toAccess(s.access), kind: s.kind as SessionKind, parentId: s.parentId, homePath: s.homePath, branch: s.branch, baseRef: s.baseRef, prUrl: s.prUrl,
 });
+interface ProbeCache { ts: number; fp: string; availability: AgentAvailability; capabilities?: AgentCapabilities; auth: AuthStatus; models: ModelInfo[] }
+/** Changes when the instance's settings change, so a cache made under other settings is ignored. */
+const fingerprint = (inst: AgentInstanceConfig) => String(Bun.hash(JSON.stringify(inst)));
 const FRESH_START = "fresh_start";
 /** Messages an agent should know about: everything after the last /fresh. */
 export function sinceFreshStart(messages: MessageRow[]): MessageRow[] {
@@ -162,6 +165,9 @@ export class RootsController {
   /** Pending config-change work (adapter eviction); send/switchAgent wait for it. */
   private configWork: Promise<void> = Promise.resolve();
   private unsubConfig?: () => void;
+  /** One running probe per agent: callers share it. Dropped when that agent's config changes. */
+  private probing = new Map<string, Promise<AgentView | undefined>>();
+  private probedAt = new Map<string, number>();
   private activeSession?: AgentSession;
   private notifyTimer?: ReturnType<typeof setTimeout>;
   private lastNotify = 0;
@@ -225,6 +231,34 @@ export class RootsController {
   /** Cheap: detects installed agents and applies the compliance gate. Never authenticates or lists models. */
   async init() { await this.refreshAgents(); }
 
+  /**
+   * Show agents at once from the last run (the local cache), then detect them in the background.
+   * The cache is for the screen only: a turn never reads it. See probeCache.
+   */
+  startAgents(): Promise<AgentView[]> {
+    this.state.agents = this.deps.instances.list().map((inst) => {
+      const v = this.baseView(inst);
+      const c = v.allowed ? this.readProbeCache(inst) : undefined;
+      if (c) { Object.assign(v, { availability: c.availability, capabilities: c.capabilities, auth: c.auth, models: c.models }); this.probedAt.set(inst.id, c.ts); }
+      return v;
+    });
+    this.notify();
+    return this.refreshAgents().catch(() => this.state.agents);
+  }
+  // The cache lives in the local data dir only. It may hold the account label (shown on screen); it is never logged or sent.
+  private readProbeCache(inst: AgentInstanceConfig): ProbeCache | undefined {
+    try {
+      const c = this.deps.repos.prefs.get<ProbeCache>(`probe:${inst.id}`);
+      return c && c.fp === fingerprint(inst) ? c : undefined;
+    } catch { return undefined; }
+  }
+  private writeProbeCache(inst: AgentInstanceConfig, v: AgentView, ts: number) {
+    try {
+      const c: ProbeCache = { ts, fp: fingerprint(inst), availability: v.availability!, capabilities: v.capabilities, auth: v.auth!, models: v.models };
+      this.deps.repos.prefs.set(`probe:${inst.id}`, c);
+    } catch { /* the cache is optional */ }
+  }
+
   async dispose() {
     await this.detach();
     await withTimeout(this.deps.adapters.disposeAll(), DISPOSE_TIMEOUT_MS);
@@ -261,20 +295,45 @@ export class RootsController {
    * are NOT probed here; use probeAgent for the active/selected agent, or `probe` for named ones.
    */
   async refreshAgents(opts: { probe?: string[] | "all" } = {}): Promise<AgentView[]> {
-    const views = await Promise.all(this.deps.instances.list().map(async (inst): Promise<AgentView> => {
+    const insts = this.deps.instances.list();
+    await Promise.all(insts.map(async (inst) => {
       const v = this.baseView(inst);
       try { v.availability = await this.deps.adapters.get(inst.id).detect(); } catch (e) { v.error = errMsg(e); }
-      return v;
+      // Keep what the last probe found while detection runs again (for the screen). Read it now: a probe may have finished meanwhile.
+      const prior = this.state.agents.find((x) => x.instanceId === inst.id);
+      if (v.allowed && !v.error && v.availability?.installed && prior?.auth) Object.assign(v, { capabilities: prior.capabilities, auth: prior.auth, models: prior.models });
+      if (this.deps.instances.get(inst.id) !== inst) return; // config changed meanwhile: its own reset and probe follow
+      this.state.agents = prior ? this.state.agents.map((x) => (x.instanceId === inst.id ? v : x)) : [...this.state.agents, v];
+      this.notify();
     }));
-    this.state.agents = views;
+    const order = new Map(this.deps.instances.list().map((i, n) => [i.id, n]));
+    this.state.agents = this.state.agents.filter((x) => order.has(x.instanceId)).sort((x, y) => order.get(x.instanceId)! - order.get(y.instanceId)!);
     this.notify();
+    const views = this.state.agents;
     const probe = opts.probe === "all" ? views.map((v) => v.instanceId) : opts.probe ?? [];
     await Promise.all(probe.map((id) => this.probeAgent(id)));
     return this.state.agents;
   }
 
-  /** Explicitly probe one agent: capabilities, auth status and models. Skips blocked/uninstalled agents. */
-  async probeAgent(instanceId: string): Promise<AgentView | undefined> {
+  /**
+   * Explicitly probe one agent: capabilities, auth status and models. Skips blocked/uninstalled agents.
+   * Callers share one running probe per agent. `maxAgeMs` reuses a result that is young enough.
+   */
+  probeAgent(instanceId: string, opts: { maxAgeMs?: number } = {}): Promise<AgentView | undefined> {
+    const cur = this.state.agents.find((a) => a.instanceId === instanceId);
+    const at = this.probedAt.get(instanceId);
+    if (opts.maxAgeMs && cur && at && Date.now() - at < opts.maxAgeMs && !cur.error && (!cur.allowed || cur.auth || cur.availability?.installed === false)) return Promise.resolve(cur);
+    let p = this.probing.get(instanceId);
+    if (!p) {
+      // Start after the map entry exists, so a config change at once is seen.
+      const run: Promise<AgentView | undefined> = Promise.resolve().then(() => this.runProbe(instanceId)).finally(() => { if (this.probing.get(instanceId) === run) this.probing.delete(instanceId); });
+      p = run;
+      this.probing.set(instanceId, p);
+    }
+    return p;
+  }
+
+  private async runProbe(instanceId: string): Promise<AgentView | undefined> {
     const inst = this.deps.instances.get(instanceId);
     if (!inst || inst.enabled === false) return undefined;
     const prior = this.state.agents.find((a) => a.instanceId === instanceId);
@@ -287,9 +346,16 @@ export class RootsController {
         if (v.auth.ready) v.models = await a.listModels().catch(() => []);
       }
     } catch (e) { v.error = errMsg(e); }
-    if (this.deps.instances.get(instanceId) !== inst) return this.state.agents.find((a) => a.instanceId === instanceId); // config changed while probing
+    if (this.deps.instances.get(instanceId) !== inst) {
+      // Config changed while probing: this result is for the old config. Probe again once the change is applied, so the row never stays on "checking".
+      await this.configWork;
+      return this.probeAgent(instanceId);
+    }
+    const ts = Date.now();
+    this.probedAt.set(instanceId, ts);
     const exists = this.state.agents.some((a) => a.instanceId === instanceId);
     this.state.agents = exists ? this.state.agents.map((a) => (a.instanceId === instanceId ? v : a)) : [...this.state.agents, v];
+    if (v.allowed && !v.error && v.availability && v.auth) this.writeProbeCache(inst, v, ts);
     this.notify();
     if (instanceId === this.state.session?.activeInstanceId) this.warmActive();
     return v;
@@ -303,6 +369,8 @@ export class RootsController {
    * the stored native session stale (see ensureNative).
    */
   private onInstanceChanged(instanceId: string) {
+    this.probing.delete(instanceId);
+    this.probedAt.delete(instanceId);
     const work = (async () => {
       if (this.turnDone && this.turnInstanceId === instanceId) await this.cancel();
       await withTimeout(this.deps.adapters.evict(instanceId), DISPOSE_TIMEOUT_MS);

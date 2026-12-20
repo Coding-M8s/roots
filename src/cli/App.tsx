@@ -25,7 +25,7 @@ import { parseSlash } from "./slash.ts";
 import { commandEnv } from "./theme.ts";
 import { LoginPicker } from "./components/LoginPicker.tsx";
 import { signInAgent } from "./login.ts";
-import { authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
+import { PROBE_FRESH_MS, authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
 
 export interface AppProps {
@@ -116,7 +116,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   // Probe auth + models only for the active agent (never for all of them).
   const activeId = state.session?.activeInstanceId;
   useEffect(() => {
-    if (ready && activeId) ctl.probeAgent(activeId).catch(() => {});
+    if (ready && activeId) ctl.probeAgent(activeId, { maxAgeMs: PROBE_FRESH_MS }).catch(() => {});
   }, [ready, activeId]);
 
   if (ready) store.sync(state, state.session?.projectPath ?? cwd);
@@ -231,7 +231,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         onCancel={close}
         onSelect={(id) => {
           // Auth/models are probed lazily, only for the agent the user picked.
-          ctl.probeAgent(id)
+          ctl.probeAgent(id, { maxAgeMs: PROBE_FRESH_MS })
             .then((a) => { if (a?.models.length) setOverlay({ kind: "model", agentId: id, switchAgent: true }); else return doSwitch(id); })
             .catch((e) => say(errText(e), "error"));
         }}
@@ -249,7 +249,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         agents={state.agents}
         currentAgentId={sess?.activeInstanceId}
         currentModelId={sess?.activeModelId}
-        probe={(id) => ctl.probeAgent(id)}
+        probe={(id) => ctl.probeAgent(id, { maxAgeMs: PROBE_FRESH_MS })}
         onCancel={close}
         onSelect={(agentId, modelId) => { if (agentId === sess?.activeInstanceId) pickModel(modelId); else void doSwitch(agentId, modelId); }}
       />
@@ -265,7 +265,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     overlayEl = (
       <LoginPicker
         agents={state.agents}
-        probe={(id) => ctl.probeAgent(id)}
+        probe={(id) => ctl.probeAgent(id, { maxAgeMs: PROBE_FRESH_MS })}
         onCancel={close}
         onRun={async (id) => {
           const line = await signInAgent(ctl, id, suspend);

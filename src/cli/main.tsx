@@ -30,10 +30,11 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
     process.stderr.write('roots needs an interactive terminal. Use `roots run "<prompt>"` for non-interactive use.\n');
     return 1;
   }
-  const rt = await createRuntime({ agents: true });
+  const rt = await createRuntime();
   setTheme(rt.controller.config.preferences.get<string>("theme"));
   const pool = new SessionPool(rt.controller);
   const imagePrinted = printStartupImage();
+  void rt.controller.startAgents(); // cached rows now, detection in the background
   let exiting = false;
   const app = render(
     <App

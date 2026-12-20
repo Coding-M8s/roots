@@ -118,7 +118,7 @@ export function AllModelsPicker(p: {
   isActive?: boolean;
 }) {
   const [agentId, setAgentId] = useState<string>();
-  useEffect(() => { for (const a of p.agents) if (isPending(a)) p.probe(a.instanceId).catch(() => {}); }, []);
+  useEffect(() => { for (const a of p.agents) p.probe(a.instanceId).catch(() => {}); }, []);
   const cur = { agentId: p.currentAgentId, modelId: p.currentModelId };
   const pick = (i: PickerItem) => { const [a, m] = i.id.split(SEP) as [string, string]; p.onSelect(a, m === DEFAULT_MODEL_ID ? undefined : m); };
   const agent = agentId ? p.agents.find((a) => a.instanceId === agentId) : undefined;
