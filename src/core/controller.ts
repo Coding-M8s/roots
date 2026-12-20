@@ -881,7 +881,14 @@ export class RootsController {
           case "question.requested": turn.questions = [...turn.questions, e]; break;
           case "question.resolved": turn.questions = turn.questions.filter((q) => q.requestId !== e.requestId); break;
           case "usage.updated": if (e.contextTokens !== undefined) this.state.context = { tokens: e.contextTokens, window: e.contextWindow ?? this.state.context?.window }; break;
-          case "limits.updated": this.config.preferences.set(`limits:${instanceId}`, { windows: e.windows, ts: Date.now() }); break;
+          case "limits.updated": {
+            // Merge by window and model: one model's quota update must not erase the account-wide windows.
+            const key = (w: LimitWindow) => `${w.label}|${w.model ?? ""}`;
+            const fresh = new Set(e.windows.map(key));
+            const kept = (this.limits(instanceId)?.windows ?? []).filter((w) => !fresh.has(key(w)));
+            this.config.preferences.set(`limits:${instanceId}`, { windows: [...kept, ...e.windows], ts: Date.now() });
+            break;
+          }
           case "context.compacted": this.system(`${inst.displayName} shortened its context.`, { code: "compacted" }, turnId); break;
           case "permission.resolved": this.permissions.drop(e.requestId); this.syncPermissions(turn); break;
           case "turn.completed": case "execution.cancelled": terminal = e.type; break;

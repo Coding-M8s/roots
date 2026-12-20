@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp } from "ink";
-import type { RootsController } from "../core/controller.ts";
+import type { AgentView, RootsController } from "../core/controller.ts";
 import { droppedImage, clipboardImage, mentionedFiles } from "../core/attachments.ts";
 import { git } from "../core/git.ts";
 import { SessionPool } from "../core/pool.ts";
@@ -13,13 +13,13 @@ import { ActiveStreamingResponse } from "./components/ActiveStreamingResponse.ts
 import { AgentPicker } from "./components/AgentPicker.tsx";
 import { ConfirmPrompt } from "./components/ConfirmPrompt.tsx";
 import { ErrorNotice } from "./components/ErrorNotice.tsx";
-import { AllModelsPicker, ModelPicker } from "./components/ModelPicker.tsx";
+import { AllModelsPicker, ModelPicker, modelSource } from "./components/ModelPicker.tsx";
 import { PermissionPrompt } from "./components/PermissionPrompt.tsx";
 import { Picker } from "./components/Picker.tsx";
 import { PromptComposer } from "./components/PromptComposer.tsx";
 import { StatusFooter } from "./components/StatusFooter.tsx";
 import { Transcript } from "./components/Transcript.tsx";
-import { agentBilling, agentName, cwdName, findAgent, printable } from "./format.ts";
+import { accountText, agentBilling, agentName, cwdName, findAgent, printable } from "./format.ts";
 import { useController } from "./hooks.ts";
 import { parseSlash } from "./slash.ts";
 import { commandEnv } from "./theme.ts";
@@ -48,6 +48,14 @@ const FILE_LIST_MS = 10_000;
 const OUTPUT_ROWS = 8;
 const OUTPUT_KEPT = 12_000;
 interface ProjectRun { name: string; output: string; abort: AbortController }
+
+/** Model name and provider for the status line. */
+function footerModel(agent: AgentView | undefined, id: string | null | undefined): { model: string; provider?: string } {
+  if (!id || id === "default") return { model: "default" };
+  const m = agent?.models.find((x) => x.id === id);
+  const src = agent ? modelSource(agent, id) : undefined;
+  return { model: m?.displayName && m.displayName !== id ? m.displayName : src?.name ?? id, provider: src?.provider.replace(/ via .*$/, "") };
+}
 
 export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbPath, initial, imagePrinted }: AppProps) {
   const { exit, suspendTerminal } = useApp();
@@ -344,7 +352,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
       {sess && (
         <StatusFooter
           agent={agentName(state, sess.activeInstanceId)}
-          model={sess.activeModelId ?? "default"}
+          {...footerModel(agent, sess.activeModelId)}
+          modelId={sess.activeModelId ?? undefined}
+          plan={accountText(agent?.auth).split(" · ")[0]?.match(/plan$/i) ? accountText(agent?.auth).split(" · ")[0] : undefined}
+          limits={sess.activeInstanceId ? ctl.limits(sess.activeInstanceId)?.windows : undefined}
           billing={agentBilling(agent)}
           cwd={cwdName(sess.projectPath)}
           title={sess.title}

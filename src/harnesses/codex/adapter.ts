@@ -113,9 +113,11 @@ function windowLabel(mins: number | null | undefined): string {
 /** account/rateLimits/updated -> windows. Undefined when no window carries a percent. */
 export function codexLimitWindows(snapshot: any): LimitWindow[] | undefined {
   const out: LimitWindow[] = [];
+  // A snapshot for one model's own quota names that model; the account-wide one does not.
+  const model = typeof snapshot?.normalModelSlug === "string" && snapshot.normalModelSlug && snapshot?.limitId !== "codex" ? snapshot.normalModelSlug : undefined;
   for (const w of [snapshot?.primary, snapshot?.secondary]) {
     if (!w || typeof w.usedPercent !== "number") continue;
-    out.push({ label: windowLabel(w.windowDurationMins), usedPercent: w.usedPercent, ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt } : {}) });
+    out.push({ label: windowLabel(w.windowDurationMins), usedPercent: w.usedPercent, ...(typeof w.resetsAt === "number" ? { resetsAt: w.resetsAt < 1e12 ? w.resetsAt * 1000 : w.resetsAt } : {}), ...(model ? { model } : {}) });
   }
   return out.length ? out : undefined;
 }

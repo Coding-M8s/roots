@@ -297,7 +297,8 @@ export function limitWindows(info: any): LimitWindow[] | undefined {
   const one = (type: string, w: any): LimitWindow[] => {
     const u = w?.utilization, r = w?.resetsAt;
     if (typeof u !== "number" || !Number.isFinite(u) || u < 0) return [];
-    return [{ label: LIMIT_LABELS[type] ?? "Plan limit", usedPercent: Math.min(100, u * 100), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}) }];
+    const model = /^seven_day_(opus|sonnet)$/.exec(type)?.[1];
+    return [{ label: LIMIT_LABELS[type] ?? "Plan limit", usedPercent: Math.min(100, u * 100), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}), ...(model ? { model } : {}) }];
   };
   const all = Object.entries(info?.unifiedWindows ?? {}).filter(([k]) => LIMIT_LABELS[k]).flatMap(([k, w]) => one(k, w));
   const out = all.length ? all : one(info?.rateLimitType, info);
