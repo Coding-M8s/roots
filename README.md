@@ -165,14 +165,79 @@ Always start Roots in the folder of your project.
 | Continue the last conversation | `roots -c` |
 | Switch to a different agent | Type `/agent`, then select one |
 | Switch to a different model | Type `/model`, then select one |
-| Find an old conversation | Type `/resume`, then select one |
+| Find an old conversation | Type `/sessions`, then select one |
 | See the agent, model and billing | Type `/status` |
 | See all commands | Type `/help` |
 | Stop the agent | Press Esc |
+| Give the next task while the agent works | Type it and press Enter. Roots sends it when the agent is done |
+| Correct the agent while it works | Type it and press Ctrl+T |
+| Give the agent a file | Type `@` and the start of the name, then press Tab |
+| Give the agent a copied image | Press Ctrl+V |
 | Add a new line | Press Ctrl+J |
 | Quit | Press Ctrl+C two times, or type `/exit` |
 
-An agent can ask for permission before it changes a file or runs a command. Read the request. Then select an answer.
+An agent asks for permission before it changes a file or runs a command. Read the request. Then select an answer.
+
+### Set what the agent can do without a question
+
+Type `/access` and select a level. The level is for this conversation only.
+
+| Level | What the agent does |
+|---|---|
+| `ask` | Asks before it changes files or runs commands. All conversations start with this level. |
+| `edits` | Changes files in the project without a question. Asks for other actions. |
+| `auto` | A reviewer in the agent decides. Only Claude Code and Codex have this level. |
+| `full` | Never asks. |
+
+> **Warning: `full` removes all protection.**
+> The agent can then delete files, run all commands and use your logged-in tools.
+> Text on a web page or in a file can trick an agent. Use `full` only in a place where nothing can be lost.
+
+### Work on two things at the same time
+
+| You want to | Type |
+|---|---|
+| Start a second conversation. The first one continues to work | `/new` |
+| Start a conversation with its own copy of the files and its own branch | `/worktree login-page` |
+| See all conversations, and which one needs you | `/sessions` |
+| Ask a short question without a change to this conversation | `/side What does this function do?` |
+| Give the same task to two agents and compare | `/compare claude,codex Add a login page` |
+| Copy this conversation | `/fork` |
+| Go back to an earlier message. You can also put the files back | `/rewind` |
+| Keep the agent at work until something is true | `/goal All tests pass` |
+
+Two conversations in the same folder can overwrite each other's files. `/worktree` prevents that.
+
+When you quit Roots, the work in all conversations stops. Your messages are saved.
+
+### See and send your changes
+
+| You want to | Type |
+|---|---|
+| See the changes. Press `c` on a line to write a comment for the agent | `/diff` |
+| See only the last turn, or the full branch | `/diff turn` or `/diff branch` |
+| Commit all changes | `/commit Add a login page` |
+| Push the branch | `/push` |
+| Open a pull request | `/pr create` |
+| Let the agent repair failed checks and answer reviews | `/pr watch` |
+| Start work on an issue | `/issue 42` |
+
+Roots shows you what will occur and asks before each commit, push, pull request and merge. Pull requests and issues need the [GitHub CLI](https://cli.github.com) (`gh`) or the GitLab CLI (`glab`).
+
+### Add commands for your project
+
+Make a file with the name `roots.json` in your project:
+
+```json
+{
+  "commands": [
+    { "name": "test", "run": "bun test" },
+    { "name": "setup", "run": "bun install", "onWorktree": true }
+  ]
+}
+```
+
+Type `/run test`. If the command fails, Roots puts the error in your next message. A command with `onWorktree` runs in each new worktree. Roots asks you one time before it runs these commands, and again when the file changes.
 
 ### Switch agents: an example
 
@@ -188,7 +253,38 @@ Codex now gets the task, the recent messages, the list of changed files and the 
 roots run "Explain this project" --agent cursor
 ```
 
-In this mode, Roots refuses all permission requests. To get a question for each request, add `--allow-permissions`.
+In this mode, Roots refuses all permission requests. Do one of these:
+
+- To get a question for each request, add `--allow-permissions`.
+- To let the agent change project files, add `--access edits`.
+
+Other options: `--worktree`, `--attach <file>`, `--json` (events for scripts) and `--quiet`.
+
+### Run prompts on a schedule
+
+```sh
+roots schedule add "weekdays 09:00" "List new issues that need an answer" --agent codex
+roots schedule
+```
+
+Scheduled prompts run while Roots is open. To run them without the window, keep `roots schedule serve` open.
+
+Nobody can answer a question in a scheduled run. Thus the agent can only read, unless you add `--access edits`.
+
+### Share tools with all agents
+
+```sh
+roots mcp set-secret GITHUB_TOKEN
+roots mcp add github --command github-mcp-server --env GITHUB_TOKEN --args stdio
+```
+
+Each agent then starts this MCP server. Roots keeps the secret in the password store of your computer.
+
+An agent can also give work to your other agents. This is off by default, because it uses their plans or credit. To turn it on, run `roots tasks on`.
+
+### See what you use
+
+Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. Roots counts only work that you do in Roots.
 
 ## Fix a problem
 
@@ -203,6 +299,9 @@ In this mode, Roots refuses all permission requests. To get a question for each 
 | `cursor` worked before, but now it is `not ready` | The Cursor login is now off by default. Do the Grok Build (Cursor) steps in [Use your plan](#use-your-plan-not-an-api-key). |
 | `This Claude session no longer exists` | Send your message again. Roots starts a new session with your conversation. |
 | You want to see all login methods | Run `roots auth`. |
+| You do not know what is wrong | Run `roots doctor`. |
+| An agent does not see a new MCP server or skill | Type `/reconnect`. |
+| Codex now asks before it changes files | This is the new default. Type `/access edits`. |
 
 ## Update or remove Roots
 
@@ -234,10 +333,18 @@ To delete a saved key, run `roots auth delete-key OPENAI_API_KEY`. Use the name 
 | Grok Build (xAI CLI) | Partly: it starts. No prompt was sent. |
 | Antigravity | No. We did not have the `agy` program. |
 
+The new functions have automated tests with a simulated agent. These parts are not yet tested with a real agent or service:
+
+- access levels, corrections during a turn, questions, images, plan limits and the compact command
+- pull requests and issues on GitHub and GitLab
+
+With the real Codex program we tested only that it accepts the access level and starts a shared MCP server.
+
 ## Your data and your accounts
 
 - Roots never reads the login files of your agents.
 - Roots never changes who bills you unless you confirm it.
+- Roots keeps snapshots of your project files in Git, under `refs/roots`, for `/rewind`. A normal `git push` does not send them. They can contain files that you did not commit.
 - Roots keeps conversations on your computer. When you switch agents, the new agent gets the recent conversation.
 - Roots removes common key formats before it saves text. It cannot find every secret, so do not paste secrets.
 
@@ -247,7 +354,7 @@ For all login methods, rules and risks, read [docs/provider-compliance.md](docs/
 
 ```sh
 bunx tsc --noEmit                        # check types
-bun test tests/controller.test.ts        # run one test file
+bun test tests/sessions.test.ts          # run one test file
 bun test                                 # run all tests, no keys necessary
 bun run build                            # make one program file: dist/roots
 bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real prompt
@@ -255,7 +362,7 @@ bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real promp
 
 | Folder | Contents |
 |---|---|
-| `src/core` | Contracts, controller, login rules, handoff, permissions |
+| `src/core` | Contracts, controller, login rules, handoff, permissions, Git, pull requests, schedules |
 | `src/harnesses` | One adapter for each agent |
 | `src/storage` | SQLite database |
 | `src/config` | Settings and keys |
