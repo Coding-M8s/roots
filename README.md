@@ -57,6 +57,16 @@ No agent shows `ready`? Do Step 2.
 
 You must see a version number, such as `0.1.0`. If you see `command not found`, go to [Fix a problem](#fix-a-problem).
 
+### Always use the newest version
+
+There are no releases yet. `roots-dev` starts the newest version from GitHub each time. It keeps its own copy, so it does not change your clone.
+
+```sh
+git clone https://github.com/Coding-M8s/roots.git ~/.local/share/roots-dev
+ln -s ~/.local/share/roots-dev/scripts/roots-dev ~/.local/bin/roots-dev
+roots-dev --version
+```
+
 ## Step 2: Connect one agent
 
 You need only one agent. You can add more agents later.
