@@ -1,5 +1,5 @@
-import { and, asc, desc, eq, gt, like, or, sql } from "drizzle-orm";
-import type { AgentEvent, AgentInstanceConfig } from "../core/types.ts";
+import { and, asc, desc, eq, gt, gte, isNull, lte, or, sql } from "drizzle-orm";
+import type { AccessLevel, AgentEvent, AgentInstanceConfig } from "../core/types.ts";
 import type { RootsDb } from "./db.ts";
 import { SECRET_VALUE, redactSecrets } from "./redact.ts";
 import * as s from "./schema.ts";
@@ -40,17 +40,46 @@ export type MessageRow = typeof s.conversationMessages.$inferSelect;
 export type NativeSessionRow = typeof s.nativeAgentSessions.$inferSelect;
 export type HandoffRow = typeof s.contextHandoffs.$inferSelect;
 export type EventRow = typeof s.executionEvents.$inferSelect;
+export type ScheduleRow = typeof s.schedules.$inferSelect;
+
+export type SessionKind = "main" | "side" | "task";
+export interface NewSession {
+  title?: string;
+  instanceId?: string;
+  modelId?: string;
+  /** Project the session belongs to, when projectPath is a worktree. */
+  homePath?: string;
+  branch?: string;
+  baseRef?: string;
+  access?: AccessLevel;
+  kind?: SessionKind;
+  parentId?: string;
+}
+export interface SessionFilter {
+  /** Matches the working directory or the project a worktree belongs to. */
+  project?: string;
+  /** Default false: archived sessions are left out. "only" lists just those. */
+  archived?: boolean | "only";
+  /** Default false: sessions that sleep now are left out. */
+  sleeping?: boolean;
+  /** Default false: side and task sessions are left out. */
+  children?: boolean;
+  parentId?: string;
+}
 
 const escapeLike = (q: string) => q.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 export class SessionRepo {
   constructor(private db: RootsDb) {}
 
-  create(projectPath: string, title = "New session", instanceId?: string, modelId?: string): SessionRow {
+  create(projectPath: string, title = "New session", instanceId?: string, modelId?: string, extra: NewSession = {}): SessionRow {
     const t = now();
     const row: SessionRow = {
       id: uid(), projectPath, title, createdAt: t, updatedAt: t,
       activeInstanceId: instanceId ?? null, activeModelId: modelId ?? null, status: "active",
+      homePath: extra.homePath ?? null, branch: extra.branch ?? null, baseRef: extra.baseRef ?? null,
+      access: extra.access ?? "ask", kind: extra.kind ?? "main", parentId: extra.parentId ?? null,
+      pinnedAt: null, sleepUntil: null, archivedAt: null, prUrl: null,
     };
     this.db.insert(s.rootsSessions).values(row).run();
     return row;
@@ -58,10 +87,28 @@ export class SessionRepo {
   get(id: string): SessionRow | undefined {
     return this.db.select().from(s.rootsSessions).where(eq(s.rootsSessions.id, id)).get();
   }
-  list(projectPath?: string): SessionRow[] {
-    const q = this.db.select().from(s.rootsSessions);
-    return (projectPath ? q.where(eq(s.rootsSessions.projectPath, projectPath)) : q)
-      .orderBy(desc(s.rootsSessions.updatedAt)).all();
+  /** Exact id, or the only session whose id starts with `idOrPrefix` (4+ characters). */
+  find(idOrPrefix: string): SessionRow | undefined {
+    const exact = this.get(idOrPrefix);
+    if (exact || idOrPrefix.length < 4) return exact;
+    const rows = this.db.select().from(s.rootsSessions)
+      .where(sql`${s.rootsSessions.id} LIKE ${`${escapeLike(idOrPrefix)}%`} ESCAPE '\\'`).limit(2).all();
+    return rows.length === 1 ? rows[0] : undefined;
+  }
+  /** Pinned first, then most recently used. */
+  list(filter: string | SessionFilter = {}): SessionRow[] {
+    const f: SessionFilter = typeof filter === "string" ? { project: filter } : filter;
+    const t = s.rootsSessions;
+    return this.db.select().from(t).where(and(
+      f.project ? or(eq(t.projectPath, f.project), eq(t.homePath, f.project)) : undefined,
+      f.archived === "only" ? sql`${t.archivedAt} IS NOT NULL` : f.archived ? undefined : isNull(t.archivedAt),
+      f.sleeping ? undefined : or(isNull(t.sleepUntil), lte(t.sleepUntil, now())),
+      f.parentId ? eq(t.parentId, f.parentId) : f.children ? undefined : eq(t.kind, "main"),
+    )).orderBy(sql`${t.pinnedAt} IS NULL`, desc(t.updatedAt)).all();
+  }
+  /** Change session fields without counting as activity. */
+  patch(id: string, set: Partial<Omit<SessionRow, "id" | "createdAt">>) {
+    if (Object.keys(set).length) this.db.update(s.rootsSessions).set(set).where(eq(s.rootsSessions.id, id)).run();
   }
   search(query: string): SessionRow[] {
     const pat = `%${escapeLike(query)}%`;
@@ -132,6 +179,19 @@ export class MessageRepo {
       .where(and(eq(s.conversationMessages.rootsSessionId, rootsSessionId), gt(s.conversationMessages.seq, afterSeq)))
       .orderBy(asc(s.conversationMessages.seq)).all();
   }
+  /** Copy a transcript up to (and including) `uptoSeq` into another, empty session. */
+  copy(fromSessionId: string, toSessionId: string, uptoSeq = Number.MAX_SAFE_INTEGER): number {
+    const rows = this.listBySession(fromSessionId).filter((m) => m.seq <= uptoSeq);
+    this.db.transaction((tx) => {
+      for (const m of rows) tx.insert(s.conversationMessages).values({ ...m, id: uid(), rootsSessionId: toSessionId }).run();
+    });
+    return rows.length;
+  }
+  /** Remove this message and everything after it. */
+  deleteFrom(rootsSessionId: string, seq: number) {
+    this.db.delete(s.conversationMessages)
+      .where(and(eq(s.conversationMessages.rootsSessionId, rootsSessionId), gte(s.conversationMessages.seq, seq))).run();
+  }
   latestSeq(rootsSessionId: string): number {
     return this.db.select({ v: sql<number>`COALESCE(MAX(${s.conversationMessages.seq}), 0)` })
       .from(s.conversationMessages).where(eq(s.conversationMessages.rootsSessionId, rootsSessionId)).get()?.v ?? 0;
@@ -171,6 +231,9 @@ export class NativeSessionRepo {
       .where(and(eq(s.nativeAgentSessions.rootsSessionId, rootsSessionId), eq(s.nativeAgentSessions.instanceId, instanceId)))
       .run();
   }
+  deleteAll(rootsSessionId: string) {
+    this.db.delete(s.nativeAgentSessions).where(eq(s.nativeAgentSessions.rootsSessionId, rootsSessionId)).run();
+  }
   setHandoffSeq(rootsSessionId: string, instanceId: string, seq: number) {
     this.db.update(s.nativeAgentSessions)
       .set({ handoffSeq: seq, lastUsedAt: now() })
@@ -183,7 +246,7 @@ export class NativeSessionRepo {
 // Events (summarized only)
 // ---------------------------------------------------------------------------
 
-const PERSISTED = /^(tool\.|permission\.|turn\.|execution\.|model\.changed$|usage\.updated$)/;
+const PERSISTED = /^(tool\.|permission\.|turn\.|execution\.|model\.changed$|usage\.updated$|context\.compacted$)/;
 export const shouldPersistEvent = (type: string) => PERSISTED.test(type);
 
 export class EventRepo {
@@ -202,6 +265,15 @@ export class EventRepo {
   list(rootsSessionId: string): EventRow[] {
     return this.db.select().from(s.executionEvents)
       .where(eq(s.executionEvents.rootsSessionId, rootsSessionId)).orderBy(asc(s.executionEvents.seq)).all();
+  }
+  /** Usage rows since a time (ms), newest last, with the project they belong to. */
+  usageSince(since: number, sessionId?: string) {
+    return this.db.select({
+      sessionId: s.executionEvents.rootsSessionId, instanceId: s.executionEvents.instanceId, turnId: s.executionEvents.turnId,
+      payloadJson: s.executionEvents.payloadJson, ts: s.executionEvents.ts, projectPath: s.rootsSessions.projectPath, homePath: s.rootsSessions.homePath,
+    }).from(s.executionEvents).innerJoin(s.rootsSessions, eq(s.rootsSessions.id, s.executionEvents.rootsSessionId))
+      .where(and(eq(s.executionEvents.type, "usage.updated"), gte(s.executionEvents.ts, since), sessionId ? eq(s.executionEvents.rootsSessionId, sessionId) : undefined))
+      .orderBy(asc(s.executionEvents.ts)).all();
   }
   maxSeq(rootsSessionId: string): number {
     return this.db.select({ v: sql<number>`COALESCE(MAX(${s.executionEvents.seq}), 0)` })
@@ -249,6 +321,41 @@ export class PrefsRepo {
   }
 }
 
+export class ScheduleRepo {
+  constructor(private db: RootsDb) {}
+
+  create(r: Pick<ScheduleRow, "name" | "projectPath" | "prompt" | "rule"> & Partial<ScheduleRow>): ScheduleRow {
+    const row: ScheduleRow = {
+      instanceId: null, modelId: null, access: "ask", useWorktree: 0, enabled: 1, nextRunAt: null, lastRunAt: null,
+      lastSessionId: null, lastResult: null, ...r, prompt: redactSecrets(r.prompt), id: uid(), createdAt: now(),
+    };
+    this.db.insert(s.schedules).values(row).run();
+    return row;
+  }
+  list(): ScheduleRow[] { return this.db.select().from(s.schedules).orderBy(asc(s.schedules.createdAt)).all(); }
+  find(idOrName: string): ScheduleRow | undefined {
+    const hits = this.list().filter((r) => r.id === idOrName || r.name === idOrName || (idOrName.length >= 4 && r.id.startsWith(idOrName)));
+    return hits.length === 1 ? hits[0] : undefined;
+  }
+  patch(id: string, set: Partial<Omit<ScheduleRow, "id" | "createdAt">>) {
+    this.db.update(s.schedules).set(set).where(eq(s.schedules.id, id)).run();
+  }
+  /**
+   * Take a due schedule. Moves nextRunAt in one statement, so two Roots processes never run the same one.
+   * Returns false when another process took it first.
+   */
+  claim(row: ScheduleRow, nextRunAt: number | null, at = now()): boolean {
+    if (row.nextRunAt === null) return false;
+    const r = this.db.update(s.schedules).set({ nextRunAt, lastRunAt: at, ...(nextRunAt === null ? { enabled: 0 } : {}) })
+      .where(and(eq(s.schedules.id, row.id), eq(s.schedules.enabled, 1), eq(s.schedules.nextRunAt, row.nextRunAt))).returning({ id: s.schedules.id }).all();
+    return r.length === 1;
+  }
+  due(at = now()): ScheduleRow[] {
+    return this.db.select().from(s.schedules).where(and(eq(s.schedules.enabled, 1), lte(s.schedules.nextRunAt, at))).all();
+  }
+  delete(id: string) { this.db.delete(s.schedules).where(eq(s.schedules.id, id)).run(); }
+}
+
 export class InstanceRepo {
   constructor(private db: RootsDb) {}
 
@@ -273,7 +380,7 @@ export class InstanceRepo {
 export function makeRepos(db: RootsDb) {
   return {
     sessions: new SessionRepo(db), messages: new MessageRepo(db), native: new NativeSessionRepo(db),
-    events: new EventRepo(db), handoffs: new HandoffRepo(db), prefs: new PrefsRepo(db), instances: new InstanceRepo(db),
+    events: new EventRepo(db), handoffs: new HandoffRepo(db), prefs: new PrefsRepo(db), schedules: new ScheduleRepo(db), instances: new InstanceRepo(db),
   };
 }
 export type Repos = ReturnType<typeof makeRepos>;

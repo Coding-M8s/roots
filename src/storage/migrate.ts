@@ -1,8 +1,12 @@
 import type { Database } from "bun:sqlite";
 import m0 from "./migrations/0000_boring_scrambler.sql" with { type: "text" };
+import m1 from "./migrations/0001_session_tools.sql" with { type: "text" };
 
 /** Embedded so it works inside `bun build --compile`. Append new migrations; never edit old ones. */
-export const MIGRATIONS: { name: string; sql: string }[] = [{ name: "0000_boring_scrambler", sql: m0 }];
+export const MIGRATIONS: { name: string; sql: string }[] = [
+  { name: "0000_boring_scrambler", sql: m0 },
+  { name: "0001_session_tools", sql: m1 },
+];
 
 export function migrate(sqlite: Database): void {
   sqlite.run("PRAGMA journal_mode=WAL");

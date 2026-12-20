@@ -78,6 +78,36 @@ export interface AuthStatus {
   blockedReason?: string;
 }
 
+/**
+ * What an agent may do without asking the user.
+ * - ask: asks before it edits files or runs commands. Always the default.
+ * - edits: edits project files without asking; still asks before other actions.
+ * - auto: the agent's own safety reviewer decides; it asks about risky actions. Only where the agent has one.
+ * - full: never asks. The user must confirm this choice explicitly.
+ */
+export type AccessLevel = "ask" | "edits" | "auto" | "full";
+export const ACCESS_LEVELS: readonly AccessLevel[] = ["ask", "edits", "auto", "full"];
+
+/** A file the user attached to a prompt. Always a path on this machine. */
+export interface Attachment {
+  path: string; // absolute
+  kind: "image" | "file";
+  mimeType?: string;
+}
+
+/** An MCP server shared with every agent. `env`/`headers` values are already resolved here: never log or store them. */
+export type SharedMcpServer =
+  | { name: string; command: string; args: string[]; env: Record<string, string> }
+  | { name: string; url: string; headers: Record<string, string> };
+
+/** A slash command or skill the agent itself understands. */
+export interface AgentCommand {
+  /** Without the leading "/" or "$". */
+  name: string;
+  description?: string;
+  kind: "command" | "skill";
+}
+
 export interface AgentCapabilities {
   streaming: boolean;
   resume: boolean;
@@ -87,6 +117,17 @@ export interface AgentCapabilities {
   cancel: boolean;
   mcp: boolean;
   images: boolean;
+  /** Access levels this agent can enforce. Absent means only "ask". */
+  accessLevels?: AccessLevel[];
+  /**
+   * Who applies the access level. "agent": the adapter configures the agent itself.
+   * "roots": the agent always asks and the controller answers for the user, per level.
+   */
+  accessEnforcedBy?: "agent" | "roots";
+  /** A message can be added to the running turn (adapter.steer). */
+  steer?: boolean;
+  /** "/compact" sent as a raw command shortens the native context. */
+  compact?: boolean;
   /** Provider-specific extension flags. */
   extensions?: Record<string, unknown>;
 }
@@ -106,6 +147,10 @@ export interface SessionOptions {
   rootsSessionId: string;
   cwd: string;
   modelId?: string;
+  /** Default "ask". */
+  access?: AccessLevel;
+  /** Servers added on top of the ones the agent loads itself. */
+  mcpServers?: SharedMcpServer[];
 }
 
 /** Live handle to a native agent session. Adapter-owned `native` payload. */
@@ -115,6 +160,7 @@ export interface AgentSession {
   nativeSessionId: string;
   cwd: string;
   modelId?: string;
+  mcpServers?: SharedMcpServer[];
   native?: unknown;
 }
 
@@ -127,6 +173,14 @@ export interface AgentRequest {
    * Adapter delivers it through the agent's supported prompting interface.
    */
   handoffContext?: string;
+  attachments?: Attachment[];
+  /** Access level for this turn. Default "ask". May differ from the level the session started with. */
+  access?: AccessLevel;
+  /**
+   * The prompt is one of the agent's own slash commands: deliver it verbatim, with nothing before it.
+   * handoffContext is never set together with this.
+   */
+  rawCommand?: boolean;
 }
 
 export type PermissionDecision = "allow_once" | "allow_always" | "deny" | "cancel";
@@ -135,6 +189,30 @@ export interface PermissionOption {
   id: string; // native option id, passed back verbatim
   label: string;
   decision: PermissionDecision;
+}
+
+/** One question an agent asks the user during a turn. */
+export interface AgentQuestion {
+  id: string;
+  text: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
+  /** The user may type an answer that is not in `options`. */
+  allowText?: boolean;
+  /** The answer is sensitive: mask it on screen and never store it. */
+  secret?: boolean;
+  required?: boolean;
+}
+/** Question id -> chosen labels and/or typed text. */
+export type QuestionAnswers = Record<string, string[]>;
+
+/** One plan limit window reported by a provider. */
+export interface LimitWindow {
+  label: string; // "5 hours", "Weekly"
+  usedPercent: number;
+  /** ms since epoch */
+  resetsAt?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -170,6 +248,8 @@ export type AgentEventBody =
       kind: ToolKind;
       title: string;
       input?: string;
+      /** Set when a subagent made this call: its name or short task. */
+      subagent?: string;
     }
   | { type: "tool.updated"; toolCallId: string; status?: ToolStatus; output?: string; title?: string }
   | {
@@ -187,15 +267,30 @@ export type AgentEventBody =
       title: string;
       detail?: string;
       options: PermissionOption[];
+      /** What the action does, when known. Needed for access level "edits" when Roots enforces it. */
+      toolKind?: ToolKind;
+      /** Set when a subagent asks. */
+      subagent?: string;
     }
+  | { type: "question.requested"; requestId: string; title?: string; questions: AgentQuestion[] }
+  /** `answered: false` means the user dismissed it. Answers are never put in an event. */
+  | { type: "question.resolved"; requestId: string; answered: boolean }
   | { type: "permission.resolved"; requestId: string; decision: PermissionDecision; optionId?: string }
   | { type: "model.changed"; modelId: string }
   | {
       type: "usage.updated";
       inputTokens?: number;
       outputTokens?: number;
+      cachedInputTokens?: number;
+      /** This turn only, never a running total. */
       costUsd?: number;
+      /** Tokens now in the model's context, and its size. */
+      contextTokens?: number;
+      contextWindow?: number;
     }
+  | { type: "limits.updated"; windows: LimitWindow[] }
+  /** The agent shortened its context. */
+  | { type: "context.compacted" }
   | { type: "turn.completed"; stopReason: "end_turn" | "max_tokens" | "refusal" | "other" }
   | {
       type: "execution.error";
@@ -238,6 +333,12 @@ export interface AgentAdapter {
   respondToPermission?(requestId: string, optionId: string): Promise<void>;
   /** Answer a pending permission request with "cancelled" (never selects an option). */
   cancelPermission?(requestId: string): Promise<void>;
+  /** Answer a question; null dismisses it. */
+  answerQuestion?(requestId: string, answers: QuestionAnswers | null): Promise<void>;
+  /** Add a user message to the running turn. False when the agent did not take it (the controller then queues it). */
+  steer?(session: AgentSession, text: string, attachments?: Attachment[]): Promise<boolean>;
+  /** Commands and skills known so far. Must not start a turn or spend tokens. */
+  listCommands?(cwd: string): Promise<AgentCommand[]>;
   cancel(session: AgentSession): Promise<void>;
   dispose(): Promise<void>;
 }
