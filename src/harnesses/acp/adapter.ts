@@ -367,6 +367,9 @@ export class AcpAdapter implements AgentAdapter {
 
   // ---- sessions -----------------------------------------------------------
 
+  /** Connect early. This runs the same checks as a turn (ask rules included) and stops before `session/new`. */
+  async warmUp(): Promise<void> { await this.ensureClient(); }
+
   async createSession(options: SessionOptions): Promise<AgentSession> {
     await this.assertModelAllowed(options.modelId);
     const client = await this.ensureClient();

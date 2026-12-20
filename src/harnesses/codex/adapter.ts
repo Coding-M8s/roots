@@ -542,6 +542,8 @@ export class CodexAdapter implements AgentAdapter {
 
   // ---- server lifecycle ---------------------------------------------------
 
+  async warmUp(): Promise<void> { await this.ensureServer(); }
+
   private async ensureServer(): Promise<JsonRpcPeer> {
     if (this.peer && !this.peer.isClosed) {
       const exp = this.serverTokenExp;
