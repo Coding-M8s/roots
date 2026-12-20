@@ -1,3 +1,4 @@
+import { BLOCKED_MODEL_NOTE } from "../harnesses/opencode/index.ts";
 /** Non-interactive commands. All go through createRuntime (same controller/ConfigService as the TUI). */
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -140,7 +141,7 @@ export async function cmdModels(a: ParsedArgs): Promise<number> {
     for (const v of list) {
       const s = agentStatus(v);
       out(`${v.displayName} (${v.instanceId})${v.models.length ? "" : ` - none listed (${s.reason ?? s.text})`}`);
-      for (const m of v.models) out(`  ${m.id}${m.displayName && m.displayName !== m.id ? `  ${m.displayName}` : ""}${m.isDefault ? "  (default)" : ""}`);
+      for (const m of v.models.filter((m) => !m.description?.includes(BLOCKED_MODEL_NOTE))) out(`  ${m.id}${m.displayName && m.displayName !== m.id ? `  ${m.displayName}` : ""}${m.isDefault ? "  (default)" : ""}`);
     }
     return EXIT.ok;
   }, { agents: true });

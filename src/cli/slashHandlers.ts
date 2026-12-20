@@ -72,14 +72,6 @@ export function agentsText(state: ControllerState): string {
   );
 }
 
-export function modelsText(state: ControllerState, instanceId?: string | null): string {
-  const a = findAgent(state, instanceId ?? state.session?.activeInstanceId);
-  if (!a) return "No agent selected.";
-  if (!a.models.length) return `${a.displayName}: no models listed${a.blockedReason ? ` (blocked: ${a.blockedReason})` : a.auth && !a.auth.ready ? ` (${a.auth.detail})` : ""}.`;
-  const cur = state.session?.activeModelId;
-  return [`Models for ${a.displayName}:`, ...a.models.map((m) => `  ${m.id === cur ? "*" : " "} ${m.id}${m.displayName && m.displayName !== m.id ? ` — ${m.displayName}` : ""}${m.isDefault ? " (default)" : ""}`)].join("\n");
-}
-
 /** Auth methods for one instance with compliance status and evidence. */
 export function authText(ctl: RootsController, instanceId: string): string {
   const inst = ctl.config.getInstance(instanceId);
@@ -161,8 +153,9 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
     }
     case "models": {
       const id = sess?.activeInstanceId;
-      if (id) await ctl.probeAgent(id); // lazy: only the active agent's models
-      return ctx.say(modelsText(ctl.getState()), "dim");
+      if (!id) return ctx.say("No agent selected. Use /agent.", "error");
+      await ctl.probeAgent(id); // lazy: only the active agent's models
+      return ctx.open({ kind: "model", agentId: id, switchAgent: false });
     }
     case "model": {
       const id = sess?.activeInstanceId;
