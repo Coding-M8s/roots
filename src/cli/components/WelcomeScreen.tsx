@@ -8,7 +8,7 @@ import pkg from "../../../package.json";
 /** Wordmark + branding. The art is a fallback, NOT the approved Roots artwork (see assets/branding/README.md). */
 export function RootsBranding({ art = true }: { art?: boolean }) {
   return (
-    <Box flexDirection="column" marginRight={2}>
+    <Box flexDirection="column" marginRight={2} flexShrink={0}>
       {art
         ? FALLBACK_ART.map((l, i) => <Text key={i} color={l.color}>{l.text}</Text>)
         : <Text color={COLORS.leaf} bold>Roots</Text>}
@@ -30,7 +30,7 @@ export function WelcomeScreen({ info }: { info: BannerInfo }) {
   return (
     <Box marginBottom={1}>
       {wide && <RootsBranding />}
-      <Box flexDirection="column" flexShrink={1}>
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
         <Text>
           <Text color={COLORS.leaf} bold>Roots</Text>
           <Text dimColor> v{pkg.version}{info.resumed ? " · resumed session" : ""}</Text>

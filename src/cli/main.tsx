@@ -7,6 +7,8 @@ import { flagBool, flagStr, parseArgs } from "./args.ts";
 import { HELP, cmdAgents, cmdAuth, cmdModels, cmdRun, cmdSessions } from "./commands.ts";
 import { printStartupImage } from "./branding.ts";
 import { createRuntime } from "./runtime.ts";
+import { SessionPool } from "../core/pool.ts";
+import { cmdDoctor, cmdMcp, cmdMcpServe, cmdSchedule, cmdTasks, cmdUsage } from "./toolCommands.ts";
 
 const RESTORE = "\x1b[?25h\x1b[?2004l\x1b[<u";
 const FORCE_DISPOSE_MS = 2000;
@@ -28,11 +30,14 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
     return 1;
   }
   const rt = await createRuntime({ agents: true });
+  const pool = new SessionPool(rt.controller);
   const imagePrinted = printStartupImage();
   let exiting = false;
   const app = render(
     <App
       controller={rt.controller}
+      pool={pool}
+      automation
       cwd={process.cwd()}
       dataDir={rt.dataDir}
       dbPath={rt.dbPath}
@@ -48,8 +53,8 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
   const teardown = async (code: number, graceful: boolean) => {
     try { app.unmount(); } catch { /* ignore */ }
     try { process.stdout.write(RESTORE); } catch { /* ignore */ }
-    if (graceful) { try { await rt.controller.cancel(); } catch { /* ignore */ } }
-    try { await Promise.race([rt.controller.dispose(), sleep(FORCE_DISPOSE_MS)]); } catch { /* ignore */ }
+    if (graceful) { try { await pool.cancelAll(); } catch { /* ignore */ } }
+    try { await Promise.race([pool.dispose(), sleep(FORCE_DISPOSE_MS)]); } catch { /* ignore */ }
     try { process.stdout.write(RESTORE); } catch { /* ignore */ }
     process.exit(code);
   };
@@ -87,6 +92,12 @@ export async function main(argv: string[]): Promise<number> {
     case "sessions": return cmdSessions(a);
     case "run": return cmdRun(a);
     case "auth": return cmdAuth(a);
+    case "usage": return cmdUsage(a);
+    case "mcp": return cmdMcp(a);
+    case "tasks": return cmdTasks(a);
+    case "schedule": return cmdSchedule(a);
+    case "doctor": return cmdDoctor(a);
+    case "mcp-serve": return cmdMcpServe(a); // started by agents, not by people
     default:
       process.stderr.write(`roots: unknown command "${cmd}". See roots --help.\n`);
       return 1;

@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { createController, type RootsController } from "../core/controller.ts";
 import { createMockDriver, type MockScript } from "../core/testing/mock-adapter.ts";
 import type { DriverDefinition } from "../core/types.ts";
+import { restore, save } from "../core/checkpoints.ts";
+import { McpStore, resolveMcp } from "../core/mcp.ts";
+import { tasksServer } from "./tasks.ts";
 import { openDb, resolveDataDir } from "../storage/db.ts";
 import { makeRepos } from "../storage/repositories.ts";
 import { SecretStore } from "../config/secrets.ts";
@@ -62,7 +65,19 @@ export async function createRuntime(opts: { agents?: boolean } = {}): Promise<Ru
   } else {
     drivers = await loadRealDrivers();
   }
-  const controller = createController({ drivers, dbPath });
+  const controller = createController({
+    drivers, dbPath,
+    services: ({ repos, secrets }) => ({
+      checkpoint: async (cwd, sid, label) => (repos.prefs.get<boolean>("checkpoints") === false ? undefined : save(cwd, sid, label)),
+      restoreCheckpoint: async (cwd, sid, id) => (await restore(cwd, id, { sessionId: sid })).safety,
+      mcpServers: async (s) => {
+        const r = await resolveMcp(new McpStore(repos.prefs).forProject(s.homePath ?? s.projectPath), (n) => secrets.get(n));
+        // Only main sessions: a task must not start more tasks.
+        if (s.kind === "main" && repos.prefs.get<boolean>("tasks") === true) r.servers.push(tasksServer(s.id, dataDir));
+        return r;
+      },
+    }),
+  });
   if (opts.agents) await controller.init();
   return { controller, dataDir, dbPath, secrets: new SecretStore() };
 }

@@ -15,13 +15,25 @@ export interface ComposerProps {
   onInterrupt: () => void;
   /** Double Ctrl+C on empty input, or Ctrl+D. */
   onExit: () => void;
+  /** Ctrl+T while a turn runs: give the text to the agent now instead of queueing it. */
+  onSteer?: (text: string) => void;
+  /** Ctrl+S: store the draft, or (with nothing typed) get the last stored one back. */
+  onStash?: (text: string) => string | undefined;
+  /** Ctrl+V / Alt+V: attach an image from the clipboard. */
+  onPasteImage?: () => void;
+  /** Pasted text; return true when it was handled (e.g. a dropped image). */
+  onPasteText?: (text: string) => boolean;
+  /** Project files for completing "@part". */
+  findFiles?: (part: string) => string[];
+  /** Text to put in the composer. A new `id` applies it; text already typed is kept in front. */
+  insert?: { id: number; text: string };
 }
 
 const MAX_LINES = 10;
 
 interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
 
-export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit }: ComposerProps) {
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -30,11 +42,25 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
   const set = (v: string, c = v.length) => { b.v = v; b.c = Math.max(0, Math.min(c, v.length)); b.menu = 0; b.menuOff = false; b.armed = false; bump(); };
   const insert = (s: string) => set(b.v.slice(0, b.c) + s + b.v.slice(b.c), b.c + s.length);
 
+  useEffect(() => { if (ins) set(b.v.trim() ? `${b.v.trimEnd()}\n\n${ins.text}` : ins.text); }, [ins?.id]);
+
+  /** The "@part" being typed at the cursor, if any. */
+  const mention = () => {
+    const m = /(?:^|\s)@([^\s"@]*)$/.exec(b.v.slice(0, b.c));
+    return m && !b.menuOff ? { part: m[1]!, start: b.c - m[1]!.length - 1 } : undefined;
+  };
+  const files = (): string[] => { const m = mention(); return m && findFiles ? findFiles(m.part) : []; };
+  const pickFile = (f: string) => {
+    const m = mention()!;
+    const text = /\s/.test(f) ? `@"${f}" ` : `@${f} `;
+    set(b.v.slice(0, m.start) + text + b.v.slice(b.c), m.start + text.length);
+  };
+
   const menuOpen = () => !b.menuOff && b.v.startsWith("/") && !/\s/.test(b.v) && filterCommands(b.v).length > 0;
 
   const submit = (text: string) => {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t) return;
     b.hist = -1; b.draft = "";
     set("");
     onSubmit(t);
@@ -59,9 +85,12 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       return;
     }
     if (key.ctrl && input === "d") { if (!b.v) onExit(); return; }
+    if (key.ctrl && input === "t") { const t = b.v.trim(); if (t && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
+    if (key.ctrl && input === "s") { if (onStash) { const back = onStash(b.v); set(back ?? ""); } return; }
+    if ((key.ctrl || key.meta) && input === "v") { onPasteImage?.(); return; }
     if (key.escape) {
       if (busy) onInterrupt();
-      else if (menuOpen()) { b.menuOff = true; bump(); }
+      else if (menuOpen() || files().length) { b.menuOff = true; bump(); }
       return;
     }
 
@@ -76,6 +105,8 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
         submit(`/${cmd.name}`);
         return;
       }
+      const fl = files();
+      if (fl.length && mention()!.part !== fl[Math.min(b.menu, fl.length - 1)]) { pickFile(fl[Math.min(b.menu, fl.length - 1)]!); return; }
       if (b.c === b.v.length && b.v.endsWith("\\")) { set(b.v.slice(0, -1) + "\n"); return; }
       submit(b.v);
       return;
@@ -87,11 +118,12 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
         const list = filterCommands(b.v);
         const cmd = list[Math.min(b.menu, list.length - 1)]!;
         set(`/${cmd.name}${cmd.args ? " " : ""}`);
-      }
+      } else { const fl = files(); if (fl.length) pickFile(fl[Math.min(b.menu, fl.length - 1)]!); }
       return;
     }
     if (key.upArrow) {
-      if (menuOpen()) { const n = filterCommands(b.v).length; b.menu = (b.menu - 1 + n) % n; bump(); return; }
+      const n = menuOpen() ? filterCommands(b.v).length : files().length;
+      if (n) { b.menu = (b.menu - 1 + n) % n; bump(); return; }
       const { row, col, rows } = lineInfo();
       if (row > 0) {
         const prev = rows[row - 1]!;
@@ -106,7 +138,8 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       return;
     }
     if (key.downArrow) {
-      if (menuOpen()) { const n = filterCommands(b.v).length; b.menu = (b.menu + 1) % n; bump(); return; }
+      const n = menuOpen() ? filterCommands(b.v).length : files().length;
+      if (n) { b.menu = (b.menu + 1) % n; bump(); return; }
       const { row, col, rows } = lineInfo();
       if (row < rows.length - 1) {
         const start = rows.slice(0, row + 1).join("\n").length + 1;
@@ -139,13 +172,14 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
   }, { isActive: active });
 
   // Bracketed paste arrives as one string; keep it verbatim.
-  usePaste((text) => { insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
+  usePaste((text) => { if (onPasteText?.(text)) return; insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
 
   // --- render ---------------------------------------------------------------
   const { row, col, rows } = lineInfo();
   const first = Math.max(0, Math.min(rows.length - MAX_LINES, row - MAX_LINES + 1));
   const visible = rows.slice(first, first + MAX_LINES);
   const list = menuOpen() ? filterCommands(b.v) : [];
+  const fileList = active && !list.length ? files() : [];
 
   return (
     <Box flexDirection="column">
@@ -165,13 +199,14 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
                   {ln.slice(col + 1)}
                 </>
               ) : ln}
-              {r === 0 && !b.v && !busy ? <Text dimColor> Ask anything, or type / for commands</Text> : null}
+              {r === 0 && !b.v ? <Text dimColor> {busy ? "Type your next message: Enter queues it, Ctrl+T sends it now" : "Ask anything, or type / for commands"}</Text> : null}
             </Text>
           );
         })}
       </Box>
       {b.armed ? <Text dimColor>Press Ctrl+C again to exit</Text> : null}
       {list.length > 0 && <SlashCommandMenu query={b.v} selected={Math.min(b.menu, list.length - 1)} commands={list} />}
+      {fileList.map((f, i) => <Text key={f} wrap="truncate-end" color={i === Math.min(b.menu, fileList.length - 1) ? COLORS.leaf : undefined} dimColor={i !== b.menu}>{i === Math.min(b.menu, fileList.length - 1) ? "❯ " : "  "}{f}</Text>)}
     </Box>
   );
 }

@@ -4,16 +4,31 @@ import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compl
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
 import { agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
+import type { DiffResult } from "../core/git.ts";
+import type { SessionPool } from "../core/pool.ts";
+import type { Attachment } from "../core/types.ts";
+import type { PickerItem } from "./components/Picker.tsx";
+import { openPicker, runSessionCommand } from "./sessionCommands.ts";
 
 export type Overlay =
   | { kind: "agent" }
   | { kind: "model"; agentId: string; switchAgent: boolean }
   | { kind: "resume" }
   | { kind: "auth"; instanceId: string }
+  | { kind: "diff"; title: string; diff: DiffResult }
+  | { kind: "pick"; title: string; subtitle?: string; items: PickerItem[]; onPick: (id: string) => unknown }
   | { kind: "confirm"; message: string; onYes: () => void | Promise<void> };
 
 export interface SlashCtx {
+  /** The open session's controller. After pool.open/newSession use pool.current. */
   ctl: RootsController;
+  pool: SessionPool;
+  /** Put text in the composer, after anything already typed. */
+  compose: (text: string) => void;
+  addAttachment: (a: Attachment) => void;
+  /** Print the session again after its history changed. */
+  redraw: () => void;
+  runProjectCommand: (name: string, command: string, cwd: string) => void;
   cwd: string;
   dataDir: string;
   dbPath: string;
@@ -23,22 +38,16 @@ export interface SlashCtx {
   exit: () => void;
 }
 
-const MCP_HINTS: Record<string, string> = {
-  claude: "claude: `claude mcp` (add/list servers)",
-  codex: "codex: ~/.codex/config.toml ([mcp_servers.*])",
-  cursor: "cursor: ~/.cursor/mcp.json",
-  opencode: "opencode: `opencode mcp`",
-  antigravity: "antigravity: ~/.gemini/config/mcp_config.json",
-  grok: "grok: see the Grok CLI's own MCP/config docs",
-};
-
 export const HELP_TEXT = [
   "Commands",
   ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
   "",
   "Keys",
   "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
-  "  Up/Down history · Esc interrupt a running turn · Ctrl+C clear input, twice to exit",
+  "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
+  "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
+  "  Up/Down history · Ctrl+C clear input, twice to exit",
+  "  //name sends the agent's own command /name",
 ].join("\n");
 
 export function agentsText(state: ControllerState): string {
@@ -153,24 +162,23 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       await ctl.setModel(p.arg);
       return ctx.say(`Model set to ${p.arg}.`, "dim");
     }
-    case "new": await ctl.newSession(ctx.cwd); return;
+    case "new": await ctx.pool.newSession(sess?.homePath ?? sess?.projectPath ?? ctx.cwd); return;
     case "resume": {
-      if (!p.arg) return ctl.listSessions(ctx.cwd).length ? ctx.open({ kind: "resume" }) : ctx.say("No sessions for this directory yet.", "dim");
-      try { await ctl.resumeSession(p.arg); } catch (e) { ctx.say(e instanceof Error ? e.message : String(e), "error"); }
+      if (!p.arg) { openPicker(ctx, {}); return; }
+      await ctx.pool.open(p.arg);
       return;
     }
-    case "sessions": {
-      const rows = p.arg ? ctl.searchSessions(p.arg) : ctl.listSessions(ctx.cwd);
-      if (!rows.length) return ctx.say(p.arg ? `No sessions match "${p.arg}".` : "No sessions for this directory yet.", "dim");
-      return ctx.say(table(["ID", "UPDATED", "TITLE", "PROJECT"], rows.slice(0, 20).map((r) => [r.id.slice(0, 8), relTime(r.updatedAt), r.title, cwdName(r.projectPath)])) + "\nUse /resume <id> (full id or picker).", "dim");
-    }
+    case "sessions": openPicker(ctx, p.arg ? { search: p.arg } : {}); return;
     case "status": {
       if (!sess) return ctx.say("No session.", "error");
       const a = findAgent(state, sess.activeInstanceId);
       const maps = ctl.nativeMappings();
       return ctx.say([
         `session   ${sess.id}  "${sess.title}"`,
-        `project   ${sess.projectPath}`,
+        `project   ${sess.homePath ?? sess.projectPath}`,
+        ...(sess.branch ? [`worktree  ${sess.projectPath} (branch ${sess.branch})`] : []),
+        `access    ${sess.access}`,
+        ...(sess.prUrl ? [`pull req  ${sess.prUrl}`] : []),
         `agent     ${agentName(state, sess.activeInstanceId)}`,
         `model     ${sess.activeModelId ?? "default"}`,
         `billing   ${billingLabel(agentBilling(a))}`,
@@ -191,19 +199,11 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
     }
     case "permissions":
       return ctx.say([
-        "Each agent handles its own permission modes (its native approval policy, sandbox and allow-lists).",
-        "Roots shows the agent's permission requests and forwards your choice verbatim.",
-        "Roots never auto-approves: Esc denies, and nothing is allowed without a keypress.",
-        "Change an agent's permission mode in that agent's own config.",
+        "Every session starts with access level ask: the agent asks before it edits files or runs commands.",
+        "Esc denies. /access changes the level for this session only. Full access needs a confirmation each time.",
+        "Claude and Codex enforce the level themselves. For the other agents, Roots answers their requests for you:",
+        "with edits it accepts only edits of files inside the project, with full it accepts everything.",
       ].join("\n"), "dim");
-    case "mcp": {
-      const lines = ["MCP servers are configured in each agent's native config; Roots does not manage them.", ""];
-      for (const a of state.agents) {
-        lines.push(`  ${a.displayName.padEnd(14)} mcp: ${a.capabilities ? (a.capabilities.mcp ? "supported" : "not supported") : "unknown"}`);
-      }
-      lines.push("", ...Object.values(MCP_HINTS).map((h) => `  ${h}`));
-      return ctx.say(lines.join("\n"), "dim");
-    }
     case "rename": {
       if (!sess) return ctx.say("No session.", "error");
       if (!p.arg) return ctx.say("Usage: /rename <title>", "error");
@@ -211,6 +211,11 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       return ctx.say(`Session renamed to "${p.arg}".`, "dim");
     }
     case "clear": return ctx.clear();
-    default: return ctx.say(`Unknown command /${p.name}. Try /help.`, "error");
+    default: {
+      if (await runSessionCommand(ctx, p.name, p.arg)) return;
+      // Not ours: the agent may know it.
+      if ((await ctl.agentCommands()).some((c) => c.name === p.name)) { void ctl.submit(line.trim(), { raw: true }).catch((e) => ctx.say(String(e), "error")); return; }
+      return ctx.say(`Unknown command /${p.name}. Try /help. If it is the agent's own command, type //${p.name}.`, "error");
+    }
   }
 }

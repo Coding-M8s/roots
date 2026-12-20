@@ -9,7 +9,10 @@ export interface ParsedArgs {
 }
 
 /** Flags that take a value. Everything else is boolean. */
-const VALUE_FLAGS = new Set(["agent", "model", "resume", "session", "search", "command", "args", "name"]);
+const VALUE_FLAGS = new Set(["agent", "model", "resume", "session", "search", "command", "args", "name", "access", "by", "project", "url", "output", "base"]);
+/** Flags that may be given more than once; always a list. */
+const LIST_FLAGS = new Set(["env", "header", "attach"]);
+const flagName = (t: string) => t.slice(2).split("=", 1)[0]!;
 const SHORT: Record<string, string> = { c: "continue", h: "help", v: "version", a: "agent", m: "model", s: "session" };
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -28,16 +31,18 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (name === undefined) { out.positionals.push(a); continue; }
     if (name === "args") {
-      // `--args` consumes every following non-flag token (or a single =value).
+      // `--args` takes every token up to the next flag of ours; other flags belong to the program being set up.
       const vals: string[] = inline !== undefined ? [inline] : [];
-      while (inline === undefined && i + 1 < argv.length && !(argv[i + 1]!.startsWith("--") && argv[i + 1] !== "--")) {
-        if (argv[i + 1] === "--") break;
-        vals.push(argv[++i]!);
-      }
+      const ours = (t: string) => t === "--" || (t.startsWith("--") && (VALUE_FLAGS.has(flagName(t)) || LIST_FLAGS.has(flagName(t)) || t === "--here"));
+      while (inline === undefined && i + 1 < argv.length && !ours(argv[i + 1]!)) vals.push(argv[++i]!);
       out.flags.args = vals;
       continue;
     }
-    if (VALUE_FLAGS.has(name)) {
+    if (LIST_FLAGS.has(name)) {
+      const v = inline ?? argv[++i];
+      if (v === undefined) throw new Error(`Flag --${name} needs a value`);
+      out.flags[name] = [...((out.flags[name] as string[] | undefined) ?? []), v];
+    } else if (VALUE_FLAGS.has(name)) {
       const v = inline ?? argv[++i];
       if (v === undefined) throw new Error(`Flag --${name} needs a value`);
       out.flags[name] = v;

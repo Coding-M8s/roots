@@ -11,7 +11,10 @@ export interface LiveState {
 export function useController(ctl: RootsController): LiveState {
   const [state, setState] = useState<ControllerState>(() => ctl.getState());
   const [reasoning, setReasoning] = useState<string | undefined>();
+  const owner = useRef(ctl);
+  useEffect(() => { owner.current = ctl; }, [ctl]);
   useEffect(() => {
+    setReasoning(undefined);
     setState(ctl.getState());
     return ctl.subscribe((n) => {
       if (n.kind === "state") { setState(n.state); return; }
@@ -20,7 +23,8 @@ export function useController(ctl: RootsController): LiveState {
       else if (t === "message.delta" || t === "turn.completed" || t === "execution.error" || t === "execution.cancelled") setReasoning(undefined);
     });
   }, [ctl]);
-  return { state, reasoning };
+  // Another controller was given (session switched): do not show the old session for one frame.
+  return owner.current === ctl ? { state, reasoning } : { state: ctl.getState() };
 }
 
 /** Frame-based spinner. Interval only runs while mounted. */

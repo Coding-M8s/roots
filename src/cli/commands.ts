@@ -1,5 +1,13 @@
 /** Non-interactive commands. All go through createRuntime (same controller/ConfigService as the TUI). */
+import { writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { attach, mentionedFiles } from "../core/attachments.ts";
+import { remove as removeCheckpoints } from "../core/checkpoints.ts";
+import { repoRoot } from "../core/git.ts";
+import { create as createWorktree } from "../core/worktrees.ts";
+import { ACCESS_LEVELS, type AccessLevel } from "../core/types.ts";
+import { exportMarkdown } from "./sessionCommands.ts";
 import { AUTH_METHODS, RISK_NOTICE, checkAuthAllowed, findAuthMethod } from "../core/compliance.ts";
 import type { AgentEvent, PermissionOption } from "../core/types.ts";
 import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
@@ -10,21 +18,28 @@ import pkg from "../../package.json";
 
 export const EXIT = { ok: 0, error: 1, blocked: 2, cancelled: 130 } as const;
 
-const out = (s: string) => process.stdout.write(s.endsWith("\n") ? s : s + "\n");
-const err = (s: string) => process.stderr.write(s.endsWith("\n") ? s : s + "\n");
+export const out = (s: string) => process.stdout.write(s.endsWith("\n") ? s : s + "\n");
+export const err = (s: string) => process.stderr.write(s.endsWith("\n") ? s : s + "\n");
 
 export const HELP = `Roots ${pkg.version} - one terminal interface for multiple coding agents
 
 Usage
   roots [--continue|-c] [--resume <id>] [--agent <id>] [--model <id>]
   roots run "<prompt>" [--agent <id>] [--model <m>] [--session <id>] [--allow-permissions]
+            [--access ask|edits|auto|full] [--worktree] [--attach <file>]... [--json]
   roots agents                         list agents, install/auth/billing/compliance
   roots agents add <id> --command <exe> [--args a b c | -- a b c]
   roots agents set <instance> <key> <value>
                                        keys: claudeConfigDir <path|-> (Claude login mode: config dir, - clears),
                                              trustProjectMcp <true|false>
   roots models [instance]
-  roots sessions [--search <q>]
+  roots sessions [--search <q>] [--archived] [--json]
+  roots sessions show|export|archive|unarchive|delete <id>   (show: --json; export: --output <file>)
+  roots usage [7d] [--by agent|project|day]
+  roots mcp ...                        MCP servers shared with every agent (roots mcp help)
+  roots tasks [on|off]                 let an agent give work to your other agents
+  roots schedule ...                   prompts that run by themselves (roots schedule help)
+  roots doctor [--vacuum]              check the installation
   roots auth [status]
   roots auth use <instance> <methodId> [--confirm-billing-change]
   roots auth optin <instance> <methodId> [--i-understand]
@@ -37,7 +52,7 @@ Usage
 
 Exit codes (roots run): 0 ok, 1 error, 2 blocked by auth/compliance, 130 cancelled.`;
 
-async function withRuntime<T>(fn: (rt: Awaited<ReturnType<typeof createRuntime>>) => Promise<T>, opts: { agents?: boolean } = {}): Promise<T> {
+export async function withRuntime<T>(fn: (rt: Awaited<ReturnType<typeof createRuntime>>) => Promise<T>, opts: { agents?: boolean } = {}): Promise<T> {
   const rt = await createRuntime(opts);
   try { return await fn(rt); } finally { await rt.controller.dispose(); }
 }
@@ -105,8 +120,38 @@ export async function cmdModels(a: ParsedArgs): Promise<number> {
 
 export async function cmdSessions(a: ParsedArgs): Promise<number> {
   const q = flagStr(a, "search");
+  const [, sub, id] = a.positionals;
+  const json = flagBool(a, "json");
   return withRuntime(async (rt) => {
-    const rows = q ? rt.controller.searchSessions(q) : rt.controller.listSessions();
+    const ctl = rt.controller;
+    if (sub) {
+      const row = id ? ctl.repos.sessions.find(id) : undefined;
+      if (!["show", "export", "archive", "unarchive", "delete"].includes(sub)) { err(`Unknown command "sessions ${sub}". See roots --help.`); return EXIT.error; }
+      if (!row) { err(id ? `No single session matches "${id}".` : `Usage: roots sessions ${sub} <id>`); return EXIT.error; }
+      if (sub === "show") {
+        if (json) out(JSON.stringify({ ...row, messages: ctl.repos.messages.listBySession(row.id).map(({ id: mid, seq, role, instanceId, modelId, content, status, createdAt }) => ({ id: mid, seq, role, instanceId, modelId, content, status, createdAt })) }, null, 2));
+        else out(exportMarkdown(ctl, row));
+      } else if (sub === "export") {
+        const file = resolve(flagStr(a, "output") ?? `roots-${row.id.slice(0, 8)}.md`);
+        try { await writeFile(file, exportMarkdown(ctl, row), { flag: "wx", mode: 0o600 }); } catch (e) { err((e as NodeJS.ErrnoException).code === "EEXIST" ? `${file} already exists.` : String(e)); return EXIT.error; }
+        out(`Saved ${file}`);
+      } else if (sub === "delete") {
+        if (row.homePath) { err(`This session has a worktree (${row.projectPath}). Open it in Roots and use /delete, which checks for work you would lose.`); return EXIT.error; }
+        if (!flagBool(a, "yes")) {
+          if (!process.stdin.isTTY) { err("Add --yes to delete without a question."); return EXIT.error; }
+          if ((await ask(`Delete "${row.title}" and its history? Type "yes": `)).trim() !== "yes") { err("Not deleted."); return EXIT.error; }
+        }
+        await ctl.deleteSession(row.id);
+        await removeCheckpoints(row.projectPath, row.id).catch(() => {});
+        out("Deleted.");
+      } else {
+        ctl.patchSession(row.id, { archivedAt: sub === "archive" ? Date.now() : null });
+        out(sub === "archive" ? "Archived." : "Back in the list.");
+      }
+      return EXIT.ok;
+    }
+    const rows = q ? ctl.searchSessions(q) : ctl.listSessions({ archived: flagBool(a, "archived") ? "only" : false, sleeping: true, children: true });
+    if (json) { out(JSON.stringify(rows, null, 2)); return EXIT.ok; }
     if (!rows.length) { out(q ? `No sessions match "${q}".` : "No sessions yet."); return EXIT.ok; }
     out(table(["ID", "UPDATED", "AGENT", "TITLE", "PROJECT"], rows.map((r) => [r.id, relTime(r.updatedAt), r.activeInstanceId ?? "-", r.title, r.projectPath])));
     return EXIT.ok;
@@ -154,6 +199,9 @@ function ask(q: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   return new Promise((res) => rl.question(q, (a) => { rl.close(); res(a); }));
 }
+
+/** A secret typed without echo, or piped in. Never from argv: other users can see that. */
+export const readSecretValue = async (name: string) => (process.stdin.isTTY ? await readHidden(`${name} (hidden): `) : await readAllStdin()).trim();
 
 const knownSecrets = () => [...new Set(Object.values(AUTH_METHODS).flat().map((m) => m.secretName).filter((x): x is string => !!x))];
 
@@ -230,7 +278,7 @@ export async function cmdAuth(a: ParsedArgs): Promise<number> {
     if (sub === "set-key") {
       const name = rest[0];
       if (!name || !knownSecrets().includes(name)) { err(`Usage: roots auth set-key <SECRET_NAME>\nKnown names: ${knownSecrets().join(", ")}`); return EXIT.error; }
-      const value = (process.stdin.isTTY ? await readHidden(`${name} (hidden): `) : await readAllStdin()).trim();
+      const value = await readSecretValue(name);
       if (!value) { err("No key provided; nothing stored."); return EXIT.error; }
       try { await rt.secrets.set(name, value); } catch (e) { err(`Could not store the key in the OS keychain: ${e instanceof Error ? e.message : e}`); return EXIT.error; }
       out(`Stored ${name} in the OS keychain.`);
@@ -270,6 +318,11 @@ export async function pickOption(opts: PermissionOption[], title: string, allow:
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export async function cmdRun(a: ParsedArgs): Promise<number> {
+  const json = flagBool(a, "json");
+  const quiet = flagBool(a, "quiet");
+  const access = flagStr(a, "access");
+  if (access && !(ACCESS_LEVELS as readonly string[]).includes(access)) { err("Access is ask, edits, auto or full."); return EXIT.error; }
+  const info = (s: string) => { if (!json && !quiet) err(s); };
   let prompt = a.positionals.slice(1).join(" ").trim();
   if (!prompt && !process.stdin.isTTY) prompt = (await readAllStdin()).trim();
   if (!prompt) { err('Usage: roots run "<prompt>" [--agent id] [--model m] [--session id]'); return EXIT.error; }
@@ -294,7 +347,16 @@ export async function cmdRun(a: ParsedArgs): Promise<number> {
   process.on("SIGTERM", onSignal);
   try {
     const sid = flagStr(a, "session");
-    if (sid) await ctl.resumeSession(sid); else await ctl.newSession(process.cwd());
+    if (sid) await ctl.resumeSession(sid);
+    else if (flagBool(a, "worktree")) {
+      const repo = (await repoRoot(process.cwd())) ?? process.cwd();
+      const wt = await createWorktree({ repo, dataDir: rt.dataDir, name: prompt.slice(0, 40), base: flagStr(a, "base") });
+      await ctl.newSession(wt.path, { homePath: repo, branch: wt.branch, baseRef: wt.baseRef });
+      info(`worktree: ${wt.path} (${wt.branch})`);
+    } else await ctl.newSession(process.cwd());
+    if (access) ctl.setAccess(access as AccessLevel);
+    const cwd = ctl.getState().session!.projectPath;
+    const files = [...((a.flags.attach as string[] | undefined) ?? []).map((f) => attach(f, process.cwd())), ...mentionedFiles(prompt, cwd)];
     const agent = flagStr(a, "agent");
     const model = flagStr(a, "model");
     if (agent) {
@@ -312,25 +374,44 @@ export async function cmdRun(a: ParsedArgs): Promise<number> {
     ctl.subscribe((n) => {
       if (n.kind !== "event") return;
       const e: AgentEvent = n.event;
+      if (json) out(JSON.stringify(e));
       switch (e.type) {
-        case "message.delta": process.stdout.write(e.text); lastChar = e.text.slice(-1) || lastChar; break;
-        case "tool.started": err(`⏺ ${e.title}`); break;
-        case "tool.completed": err(`  ${e.status === "completed" ? "ok" : "failed"}${e.files?.length ? ` (${e.files.join(", ")})` : ""}`); break;
+        case "message.delta": if (json || quiet) break; process.stdout.write(e.text); lastChar = e.text.slice(-1) || lastChar; break;
+        case "tool.started": info(`⏺ ${e.title}`); break;
+        case "tool.completed": info(`  ${e.status === "completed" ? "ok" : "failed"}${e.files?.length ? ` (${e.files.join(", ")})` : ""}`); break;
         case "execution.error":
           failed = e.message;
           if (e.meta?.code === "auth_blocked") blocked = true;
           break;
+        case "question.requested":
+          permQueue = permQueue.then(async () => {
+            let answers: Record<string, string[]> | null = null;
+            if (process.stdin.isTTY && !json && !quiet) {
+              answers = {};
+              for (const x of e.questions) {
+                err(`\n${x.text}`);
+                x.options.forEach((o, i) => err(`  ${i + 1}. ${o.label}${o.description ? ` - ${o.description}` : ""}`));
+                const t = x.secret ? await readHidden("Answer (hidden): ") : (await ask(x.multiSelect ? "Answers, separated by commas: " : "Answer: ")).trim();
+                if (!t) { answers = null; break; }
+                answers[x.id] = (x.multiSelect ? t.split(",").map((y) => y.trim()) : [t]).map((y) => x.options[Number(y) - 1]?.label ?? y);
+              }
+            }
+            if (ctl.getState().activeTurn?.questions.some((x) => x.requestId === e.requestId)) await ctl.answerQuestion(e.requestId, answers);
+          }).catch((x) => { err(`error: could not answer the question: ${x instanceof Error ? x.message : x}`); });
+          break;
         case "permission.requested":
           // One prompt at a time, even when the agent asks for several at once.
           permQueue = permQueue.then(async () => {
+            // Already answered by the access level.
+            if (!ctl.getState().activeTurn?.permissions.some((x) => x.requestId === e.requestId)) return;
             const o = await pickOption(e.options, e.title, flagBool(a, "allow-permissions"));
-            err(`permission "${e.title}": ${o === "cancel" ? "cancelled" : o.label}`);
+            info(`permission "${e.title}": ${o === "cancel" ? "cancelled" : o.label}`);
             await (o === "cancel" ? ctl.cancelPermission(e.requestId) : ctl.respondToPermission(e.requestId, o.id));
           }).catch((x) => { err(`error: could not answer permission request: ${x instanceof Error ? x.message : x}`); });
           break;
       }
     });
-    await ctl.send(prompt);
+    await ctl.send(prompt, files.length ? { attachments: files } : {});
     if (lastChar !== "\n") process.stdout.write("\n");
     if (cancelled) return EXIT.cancelled;
     const s2 = ctl.getState();

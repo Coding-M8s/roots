@@ -252,3 +252,55 @@ describe("pickOption", () => {
     expect(await pickOption(opts, "t", true, async () => "zzz", true)).toBe(opts[1]);
   });
 });
+
+describe("shared tools", () => {
+  test("run --json prints events; --quiet prints nothing; bad --access is refused", async () => {
+    const j = await roots(["run", "hi", "--agent", "mock-a", "--json"]);
+    expect(j.code).toBe(0);
+    const types = j.stdout.trim().split("\n").map((l) => JSON.parse(l).type);
+    expect(types).toContain("message.delta");
+    expect(types.at(-1)).toBe("turn.completed");
+    const q = await roots(["run", "hi", "--agent", "mock-a", "--quiet"]);
+    expect(q).toMatchObject({ code: 0, stdout: "" });
+    expect((await roots(["run", "hi", "--access", "root"])).code).not.toBe(0);
+  });
+
+  test("mcp add, list, off, remove; a typed secret is refused", async () => {
+    expect((await roots(["mcp", "add", "gh", "--command", "gh-mcp", "--env", "GITHUB_TOKEN", "--args", "--stdio"])).code).toBe(0);
+    const bad = await roots(["mcp", "add", "bad", "--command", "x", "--env", "GITHUB_TOKEN=abc123"]);
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr + bad.stdout).not.toContain("abc123");
+    expect((await roots(["mcp", "off", "gh"])).code).toBe(0);
+    expect((await roots(["mcp"])).stdout).toMatch(/gh\s+off\s+everywhere\s+gh-mcp --stdio/);
+    expect((await roots(["mcp", "remove", "gh"])).code).toBe(0);
+    expect((await roots(["mcp"])).stdout).toContain("No shared MCP servers");
+  });
+
+  test("schedule add warns about its access level and lists", async () => {
+    const r = await roots(["schedule", "add", "every 2h", "look around", "--agent", "mock-a"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("can only read");
+    expect((await roots(["schedule"])).stdout).toContain("look around");
+    expect((await roots(["schedule", "add", "sometimes", "x"])).code).not.toBe(0);
+  });
+
+  test("sessions show, export and delete", async () => {
+    await roots(["run", "hello there", "--agent", "mock-a", "--quiet"]);
+    const [s] = JSON.parse((await roots(["sessions", "--json"])).stdout);
+    expect((await roots(["sessions", "show", s.id])).stdout).toContain("hello there");
+    expect((await roots(["sessions", "export", s.id, "--output", "o.md"])).code).toBe(0);
+    expect((await roots(["sessions", "export", s.id, "--output", "o.md"])).code).not.toBe(0);
+    expect((await roots(["sessions", "delete", s.id])).code).not.toBe(0);
+    expect((await roots(["sessions", "delete", s.id, "--yes"])).code).toBe(0);
+    expect(JSON.parse((await roots(["sessions", "--json"])).stdout)).toEqual([]);
+  });
+
+  test("usage, tasks and doctor run on an empty installation", async () => {
+    expect((await roots(["usage"])).stdout).toContain("No usage");
+    expect((await roots(["tasks"])).stdout).toContain("off");
+    expect((await roots(["tasks", "on"])).stdout).toContain("on");
+    const d = await roots(["doctor"]);
+    expect(d.code).toBe(0);
+    expect(d.stdout).toContain("no damage found");
+  });
+});

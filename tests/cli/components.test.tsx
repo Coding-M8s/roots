@@ -69,7 +69,7 @@ describe("transcript", () => {
 
 describe("slash menu", () => {
   test("filters on /ag", () => {
-    expect(filterCommands("/ag").map((c) => c.name)).toEqual(["agent", "agents"]);
+    expect(filterCommands("/ag").map((c) => c.name)).toEqual(["agent", "agents", "usage"]);
     const { lastFrame } = mount(<SlashCommandMenu query="/ag" selected={0} />);
     const f = lastFrame()!;
     expect(f).toContain("/agent");

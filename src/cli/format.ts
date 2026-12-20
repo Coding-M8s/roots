@@ -56,3 +56,14 @@ export function relTime(ts: number, now = Date.now()): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+
+/** Text from files, agents or Git made safe for one terminal line: no control or direction-changing characters, tabs as spaces. */
+export function printable(s: string): string {
+  return s.replace(/\t/g, "  ").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "�");
+}
+
+/** "in 3h", for times ahead. */
+export function untilTime(ts: number, now = Date.now()): string {
+  const m = Math.round((ts - now) / 60_000);
+  return m <= 0 ? "now" : m < 60 ? `in ${m}m` : m < 1440 ? `in ${Math.round(m / 60)}h` : `in ${Math.round(m / 1440)}d`;
+}
