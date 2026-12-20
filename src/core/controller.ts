@@ -151,6 +151,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export class RootsController {
   private listeners = new Set<(n: ControllerNotification) => void>();
+  /** Last context use per session and agent, so the status line shows the active agent's own numbers. */
+  private contexts = new Map<string, { tokens: number; window?: number }>();
   private state: ControllerState = { messages: [], agents: [], busy: false, queue: [], queuePaused: false };
   /** How the last turn ended. */
   private lastTerminal?: AgentEvent["type"];
@@ -395,7 +397,7 @@ export class RootsController {
     this.state.activeTurn = undefined;
     this.state.error = undefined;
     this.state.goal = undefined;
-    this.state.context = undefined;
+    this.state.context = this.contexts.get(`${row.id}:${row.activeInstanceId}`);
     this.state.queue = this.loadQueue(row.id);
     this.state.queuePaused = this.state.queue.length > 0; // left over from an earlier run: wait for the user
     this.eventSeq = this.repos.events.maxSeq(row.id);
@@ -568,6 +570,7 @@ export class RootsController {
     this.config.lastInstanceId = instanceId;
     if (model) this.config.setLastModel(instanceId, model);
     this.state.session = { ...sess, activeInstanceId: instanceId, activeModelId: model, previousInstanceId: prev };
+    this.state.context = this.contexts.get(`${sess.id}:${instanceId}`);
     this.state.error = undefined;
     this.warmActive();
     // A cached live session was created with another model: apply it now (or drop it so the next send does).
@@ -962,7 +965,12 @@ export class RootsController {
           }
           case "question.requested": turn.questions = [...turn.questions, e]; break;
           case "question.resolved": turn.questions = turn.questions.filter((q) => q.requestId !== e.requestId); break;
-          case "usage.updated": if (e.contextTokens !== undefined) this.state.context = { tokens: e.contextTokens, window: e.contextWindow ?? this.state.context?.window }; break;
+          case "usage.updated": if (e.contextTokens !== undefined) {
+            const k = `${sess.id}:${instanceId}`;
+            const ctx = { tokens: e.contextTokens, window: e.contextWindow ?? this.contexts.get(k)?.window };
+            this.contexts.set(k, ctx);
+            if (this.state.session?.id === sess.id && this.state.session?.activeInstanceId === instanceId) this.state.context = ctx;
+          } break;
           case "limits.updated": {
             // Merge by window and model: one model's quota update must not erase the account-wide windows.
             const key = (w: LimitWindow) => `${w.label}|${w.model ?? ""}`;
