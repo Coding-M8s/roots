@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 /**
  * Claude Code adapter over @anthropic-ai/claude-agent-sdk (runs the unmodified official `claude` binary).
  *
@@ -421,7 +422,47 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   /** Static aliases: spawning the CLI just to list models is not worth it. Not a universal availability claim. */
+  private modelCache?: ModelInfo[];
+
+  /**
+   * Claude Code's own model list (the one its /model shows), read from the SDK. It starts the official
+   * binary but sends no prompt, so it costs nothing. Falls back to the aliases when that fails.
+   */
   async listModels(): Promise<ModelInfo[]> {
+    if (this.modelCache) return this.modelCache;
+    const live = await this.sdkModels().catch(() => undefined);
+    if (live?.length) return (this.modelCache = live);
+    return this.aliasModels();
+  }
+
+  private async sdkModels(): Promise<ModelInfo[] | undefined> {
+    const gate = checkAuthAllowed(this.o.instance);
+    if (!gate.allowed) return undefined;
+    const loginMode = gate.method.id === LOGIN_METHOD;
+    const apiKey = loginMode ? undefined : await this.o.ctx.getSecret(KEY_NAME);
+    if (!loginMode && !apiKey) return undefined;
+    const exe = this.o.queryFn ? this.candidates()[0]! : findExecutable(this.candidates());
+    if (!exe) return undefined;
+    const query = await this.getQueryFn();
+    const abort = new AbortController();
+    const idle = (async function* () { await new Promise((r) => abort.signal.addEventListener("abort", r, { once: true })); })();
+    const q: any = query({ prompt: idle as any, options: {
+      cwd: tmpdir(), abortController: abort, pathToClaudeCodeExecutable: exe, permissionMode: "default",
+      canUseTool: async () => ({ behavior: "deny", message: "Roots is only reading the model list." }),
+      env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
+      settingSources: loginMode ? ["user"] : [], ...(loginMode ? {} : { extraArgs: { bare: null } }),
+    } } as any);
+    try {
+      if (typeof q?.supportedModels !== "function") return undefined;
+      const timeout = new Promise<undefined>((r) => setTimeout(() => r(undefined), 20000).unref?.());
+      const list: any[] | undefined = await Promise.race([q.supportedModels(), timeout]);
+      return list?.filter((m) => typeof m?.value === "string").map((m) => ({
+        id: m.value, displayName: m.displayName || m.value, description: m.description || undefined, ...(m.value === "default" ? { isDefault: true } : {}),
+      }));
+    } finally { abort.abort(); }
+  }
+
+  private aliasModels(): ModelInfo[] {
     const d = "Claude Code alias";
     return [
       { id: "default", displayName: "default", description: `${d} (CLI default)`, isDefault: true },
