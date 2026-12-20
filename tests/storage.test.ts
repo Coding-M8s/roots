@@ -12,10 +12,10 @@ describe("migrations", () => {
     migrate(sqlite);
     migrate(sqlite);
     const tables = sqlite.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
-    for (const t of ["agent_instances", "roots_sessions", "native_agent_sessions", "conversation_messages", "execution_events", "context_handoffs", "user_preferences", "__roots_migrations"]) {
+    for (const t of ["agent_instances", "roots_sessions", "native_agent_sessions", "conversation_messages", "execution_events", "context_handoffs", "user_preferences", "schedules", "__roots_migrations"]) {
       expect(tables).toContain(t);
     }
-    expect(sqlite.query("SELECT COUNT(*) AS c FROM __roots_migrations").get()).toEqual({ c: 1 });
+    expect(sqlite.query("SELECT COUNT(*) AS c FROM __roots_migrations").get()).toEqual({ c: 2 });
     expect(sqlite.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
   });
   test("file db uses WAL", () => {
