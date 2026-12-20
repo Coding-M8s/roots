@@ -15,6 +15,9 @@
  * client ID, issued client ID, opaque host ID, verified subject.
  */
 import { createHash, createPublicKey, randomBytes, randomUUID, verify as cryptoVerify } from "node:crypto";
+import { Database } from "bun:sqlite";
+import { dirname, join } from "node:path";
+import { ensurePrivateDir, resolveDataDir } from "../storage/db.ts";
 
 export const SIWC = {
   issuer: "https://auth.openai.com",
@@ -285,13 +288,49 @@ export function openBrowser(url: string): boolean {
 // Session manager: keychain-only token storage, refresh, logout
 // ---------------------------------------------------------------------------
 
+/** A lock shared by every Roots process on this computer. `run` waits (bounded) for it, then runs `fn` while held. */
+export interface SiwcLock { run<T>(fn: () => Promise<T>): Promise<T> }
+
+/**
+ * Cross-process lock: a tiny SQLite file held with BEGIN IMMEDIATE. The OS drops the file lock when the
+ * holder dies, so there is no stale-lock cleanup. A busy wait inside bun:sqlite would block the event loop,
+ * so retry with a zero busy timeout and an async sleep. The file never holds tokens.
+ */
+export function fileSiwcLock(path: string = join(resolveDataDir(), "siwc.lock"), o: { timeoutMs?: number; pollMs?: number } = {}): SiwcLock {
+  const timeoutMs = o.timeoutMs ?? 30_000;
+  const pollMs = o.pollMs ?? 25;
+  return {
+    async run(fn) {
+      ensurePrivateDir(dirname(path));
+      const db = new Database(path, { create: true });
+      try {
+        db.exec("PRAGMA busy_timeout = 0");
+        const deadline = Date.now() + timeoutMs;
+        for (;;) {
+          // A non-empty file is needed: SQLite does not lock a zero-byte database across processes.
+          try { db.exec("CREATE TABLE IF NOT EXISTS lock (x)"); db.exec("BEGIN IMMEDIATE"); break; }
+          catch (e) {
+            if (!/locked|busy/i.test(String((e as Error).message))) throw e;
+            if (Date.now() >= deadline) throw new SiwcError(`Another Roots program is renewing the ChatGPT sign-in and did not finish within ${Math.round(timeoutMs / 1000)}s. Try again.`);
+            await new Promise<void>((r) => setTimeout(r, pollMs));
+          }
+        }
+        try { return await fn(); }
+        finally { try { db.exec("ROLLBACK"); } catch { /* connection closes below */ } }
+      } finally { db.close(); }
+    },
+  };
+}
+
 export type SiwcState =
   | { ready: true }
   | { ready: false; reason: "no_client_id" | "not_signed_in" | "no_scope"; detail: string };
 
 export class SiwcAuth {
   private refreshing: Promise<string> | null = null;
-  constructor(private o: { secrets: SecretsLike; prefs?: PrefsLike; fetch?: FetchLike; env?: Record<string, string | undefined>; now?: () => number }) {}
+  constructor(private o: { secrets: SecretsLike; prefs?: PrefsLike; fetch?: FetchLike; env?: Record<string, string | undefined>; now?: () => number; lock?: SiwcLock }) {}
+  /** Production callers pass fileSiwcLock(); without one, token changes are serialized in-process only. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> { return this.o.lock ? this.o.lock.run(fn) : fn(); }
 
   private get f(): FetchLike { return this.o.fetch ?? ((u, i) => fetch(u, i)); }
   private now() { return (this.o.now ?? Date.now)(); }
@@ -381,22 +420,24 @@ export class SiwcAuth {
       // "A valid ID token does not authorize plan usage. Confirm that the granted scopes include chatgpt.tokens.use.direct."
       const granted = (tok.scope ?? cb.scope ?? "").split(/[\s+]+/);
       if (!granted.includes(SIWC.requiredScope)) throw new SiwcError(`ChatGPT plan usage was not granted (missing ${SIWC.requiredScope})`);
-      await this.save({ ...tok, scope: granted.join(" ") });
-      this.o.prefs?.set(PREF_ISSUED_CLIENT_ID, issuedId);
-      this.o.prefs?.set(PREF_SUBJECT, claims.sub);
+      await this.locked(async () => {
+        await this.save({ ...tok, scope: granted.join(" ") });
+        this.o.prefs?.set(PREF_ISSUED_CLIENT_ID, issuedId);
+        this.o.prefs?.set(PREF_SUBJECT, claims.sub);
+      });
     } finally {
       loop.close();
     }
   }
 
-  /** Valid access token, refreshing first when within refreshSkewMs of expiry. Serialized per process. */
+  /** Valid access token, refreshing first when within refreshSkewMs of expiry. Serialized per process and, with a lock, across Roots programs. */
   async getAccessToken(): Promise<string> {
     const st = await this.state();
     if (!st.ready) throw new SiwcError(st.detail);
     const access = await this.o.secrets.get(SIWC_SECRETS.access);
     const exp = Number(await this.o.secrets.get(SIWC_SECRETS.expiresAt));
     if (access && Number.isFinite(exp) && exp - this.now() > SIWC.refreshSkewMs) return access;
-    return this.refresh();
+    return this.refresh(access);
   }
 
   /** Expiry (ms epoch) of the stored access token, if known. */
@@ -405,13 +446,22 @@ export class SiwcAuth {
     return Number.isFinite(n) && n > 0 ? n : undefined;
   }
 
-  refresh(): Promise<string> {
-    // "Serialize refreshes per session so two processes don't race." (in-process here; refresh tokens rotate)
-    this.refreshing ??= this.doRefresh().finally(() => { this.refreshing = null; });
+  /**
+   * Renew the access token. `stale` is the access token the caller found unusable (expired, or rejected with
+   * 401); default: the one saved now. "Serialize refreshes per session so two processes don't race": calls in
+   * one process share a promise; Roots processes share the lock, and after getting it the saved token is read
+   * again, so a token another process already renewed is returned without a request (refresh tokens rotate).
+   */
+  async refresh(stale?: string): Promise<string> {
+    stale ??= await this.o.secrets.get(SIWC_SECRETS.access);
+    this.refreshing ??= this.locked(() => this.doRefresh(stale)).finally(() => { this.refreshing = null; });
     return this.refreshing;
   }
 
-  private async doRefresh(): Promise<string> {
+  private async doRefresh(stale: string | undefined): Promise<string> {
+    const access = await this.o.secrets.get(SIWC_SECRETS.access);
+    const exp = Number(await this.o.secrets.get(SIWC_SECRETS.expiresAt));
+    if (access && access !== stale && Number.isFinite(exp) && exp - this.now() > SIWC.refreshSkewMs) return access;
     const refreshToken = await this.o.secrets.get(SIWC_SECRETS.refresh);
     const clientId = this.activeClientId();
     if (!refreshToken || !clientId) throw new SiwcError("No saved refresh token; run `roots auth login codex`.", undefined, true);
@@ -434,7 +484,12 @@ export class SiwcAuth {
    * Sign out: "stop requests, attempt revocation, then clear the access, refresh, and ID tokens. Keep the
    * account-to-client mapping and host ID." Returns whether remote revocation was confirmed.
    */
-  async logout(opts: { retries?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ revoked: boolean }> {
+  logout(opts: { retries?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<{ revoked: boolean }> {
+    // Held for the whole sign-out so a renewal in another process cannot write tokens back afterwards.
+    return this.locked(() => this.doLogout(opts));
+  }
+
+  private async doLogout(opts: { retries?: number; sleep?: (ms: number) => Promise<void> }): Promise<{ revoked: boolean }> {
     const refreshToken = await this.o.secrets.get(SIWC_SECRETS.refresh);
     const clientId = this.activeClientId();
     let revoked = !refreshToken; // nothing to revoke

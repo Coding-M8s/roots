@@ -286,12 +286,20 @@ class InputStream implements AsyncIterable<any> {
 }
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5 hours", seven_day: "Weekly", seven_day_opus: "Weekly (Opus)", seven_day_sonnet: "Weekly (Sonnet)", seven_day_overage_included: "Weekly (incl. overage)", overage: "Overage" };
-/** SDK rate_limit_event -> limit windows. Utilization is a fraction of the limit and can pass 1. Undefined without usable percent data. */
+/**
+ * SDK rate_limit_event -> limit windows. Utilization is a fraction of the limit and can pass 1. Undefined without
+ * usable percent data. Claude Code 2.1.353 reports every window in `unifiedWindows` (not in the SDK types) and
+ * leaves the documented top-level `utilization` out below the warning level.
+ */
 export function limitWindows(info: any): LimitWindow[] | undefined {
-  const u = info?.utilization;
-  if (typeof u !== "number" || !Number.isFinite(u) || u < 0) return undefined;
-  const r = info.resetsAt;
-  return [{ label: LIMIT_LABELS[info.rateLimitType] ?? "Plan limit", usedPercent: Math.min(100, u * 100), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}) }];
+  const one = (type: string, w: any): LimitWindow[] => {
+    const u = w?.utilization, r = w?.resetsAt;
+    if (typeof u !== "number" || !Number.isFinite(u) || u < 0) return [];
+    return [{ label: LIMIT_LABELS[type] ?? "Plan limit", usedPercent: Math.min(100, u * 100), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}) }];
+  };
+  const all = Object.entries(info?.unifiedWindows ?? {}).filter(([k]) => LIMIT_LABELS[k]).flatMap(([k, w]) => one(k, w));
+  const out = all.length ? all : one(info?.rateLimitType, info);
+  return out.length ? out : undefined;
 }
 
 /** AskUserQuestion input -> Roots questions (ids q0, q1, ...). */
@@ -344,6 +352,8 @@ interface TurnState {
   steered: Set<string>;
   usageIn: number; usageOut: number; usageCached: number; cost?: number;
   ctxTokens?: number; ctxModel?: string;
+  /** Message being streamed and how many of its text blocks are complete: one Roots message for each text block. */
+  msgId?: string; msgTexts?: number;
   /** Called at a successful result: true when the turn can end now. */
   canFinish: () => boolean;
 }
@@ -728,6 +738,11 @@ export class ClaudeAdapter implements AgentAdapter {
       const i = t?.input;
       return clip(String(i?.description ?? i?.subagent_type ?? t?.name ?? "subagent"), 80);
     };
+    const textId = (id: unknown): string => {
+      const mid = String(id ?? "stream");
+      if (mid !== st.msgId) { st.msgId = mid; st.msgTexts = 0; }
+      return st.msgTexts ? `${mid}#${st.msgTexts}` : mid;
+    };
     // A steered message that joins a running turn is often named only on the result, not on an assistant message.
     const answered = () => { for (const u of Array.isArray(m.user_message_uuids) ? m.user_message_uuids : m.user_message_uuid ? [m.user_message_uuid] : []) st.steered.delete(u); };
     switch (m?.type) {
@@ -763,9 +778,10 @@ export class ClaudeAdapter implements AgentAdapter {
       case "stream_event": {
         if (m.parent_tool_use_id) return;
         const ev = m.event;
+        if (ev?.type === "message_start") textId(ev.message?.id);
         if (ev?.type === "content_block_delta") {
           const d = ev.delta;
-          const mid = m.uuid ?? "stream";
+          const mid = textId(st.msgId); // not m.uuid: that is new for every delta
           if (d?.type === "text_delta" && d.text) push({ type: "message.delta", messageId: String(mid), text: d.text }, { index: ev.index });
           else if (d?.type === "thinking_delta" && d.thinking) push({ type: "reasoning.status", text: clip(d.thinking, 200) });
         }
@@ -784,7 +800,10 @@ export class ClaudeAdapter implements AgentAdapter {
           }
           // Subagent text and deltas are never forwarded; only their tool calls (below).
           const text = blocks.filter((b) => b?.type === "text").map((b) => b.text).join("");
-          if (text) push({ type: "message.completed", messageId: String(msg?.id ?? m.uuid ?? randomUUID()), text }, { uuid: m.uuid });
+          if (text) {
+            push({ type: "message.completed", messageId: textId(msg?.id ?? m.uuid ?? randomUUID()), text }, { uuid: m.uuid });
+            st.msgTexts = (st.msgTexts ?? 0) + 1; // the same message can bring more text after a tool call
+          }
         }
         for (const b of blocks) {
           if (b?.type !== "tool_use") continue;

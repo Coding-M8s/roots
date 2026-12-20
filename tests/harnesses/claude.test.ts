@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ClaudeAdapter, NO_KEY_DETAIL, buildChildEnv, buildLoginEnv, parseAuthStatus, loadTrustedMcpServers, toolKind, type ClaudeQueryFn } from "../../src/harnesses/claude/adapter.ts";
+import { ClaudeAdapter, NO_KEY_DETAIL, buildChildEnv, buildLoginEnv, limitWindows, parseAuthStatus, loadTrustedMcpServers, toolKind, type ClaudeQueryFn } from "../../src/harnesses/claude/adapter.ts";
 import { allDrivers } from "../../src/harnesses/index.ts";
 import type { AgentEvent, AgentInstanceConfig } from "../../src/core/types.ts";
 import { writeFileSync as wf } from "node:fs";
@@ -30,6 +30,28 @@ const types = (evs: AgentEvent[]) => evs.map((e) => e.type);
 describe("claude adapter", () => {
   test("driver registered", () => {
     expect(allDrivers.find((d) => d.id === "claude")).toBeTruthy();
+  });
+
+  // Shape recorded from Claude Code 2.1.353: every stream_event has its own uuid; blocks of one message share its id.
+  test("streamed text and its final message have the same id, one id for each text block", async () => {
+    const delta = (uuid: string, text: string) => ({ type: "stream_event", uuid, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } } });
+    const full = (uuid: string, text: string) => ({ type: "assistant", uuid, message: { id: "m1", content: [{ type: "text", text }] } });
+    const a = adapter(fakeQuery(async function* () {
+      yield init();
+      yield { type: "stream_event", uuid: "u0", event: { type: "message_start", message: { id: "m1" } } };
+      yield delta("u1", "one, "); yield delta("u2", "two"); yield full("a1", "one, two");
+      yield delta("u3", "thr"); yield delta("u4", "ee"); yield full("a2", "three");
+      yield { type: "stream_event", uuid: "u5", event: { type: "message_start", message: { id: "m2" } } };
+      yield delta("u6", "four");
+      yield ok;
+    }));
+    const evs = await collect(a.execute(session(), req, new AbortController().signal)) as any[];
+    expect(evs.filter((e) => e.type.startsWith("message.")).map((e) => e.messageId)).toEqual(["m1", "m1", "m1", "m1#1", "m1#1", "m1#1", "m2"]);
+  });
+
+  test("plan limits: every window Claude Code reports", () => {
+    const info = { status: "allowed", resetsAt: 1797793200, rateLimitType: "five_hour", unifiedWindows: { five_hour: { utilization: 0.2, resetsAt: 1797793200 }, seven_day: { utilization: 0.4, resetsAt: 1798106400 } } };
+    expect(limitWindows(info)).toEqual([{ label: "5 hours", usedPercent: 20, resetsAt: 1797793200000 }, { label: "Weekly", usedPercent: 40, resetsAt: 1798106400000 }]);
   });
 
   test("event mapping", async () => {

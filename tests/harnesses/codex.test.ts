@@ -687,6 +687,13 @@ describe("codex access, steer, questions, attachments, usage", () => {
     expect(u.map((e) => [e.inputTokens, e.outputTokens, e.cachedInputTokens])).toEqual([[100, 10, 50], [300, 30, 150]]);
   });
 
+  test("plan limits reach the running turn although Codex sends them without a thread", async () => {
+    const ad = await adapter(server({ onTurn: (s) => { started(s); s.send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300, resetsAt: 1797796953 }, secondary: null } } }); done(s); } }));
+    const l = (await run(ad)).find((e) => e.type === "limits.updated") as any;
+    expect(l.windows).toHaveLength(1);
+    expect(l.windows[0].usedPercent).toBe(14);
+  });
+
   test("usage and limits mapping; costUsd stays undefined", () => {
     const u = mapCodexNotification("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 60, totalTokens: 120 }, last: { totalTokens: 90 }, modelContextWindow: 200000 } }).events[0].body as any;
     expect(u).toMatchObject({ inputTokens: 100, outputTokens: 20, cachedInputTokens: 60, contextTokens: 90, contextWindow: 200000 });

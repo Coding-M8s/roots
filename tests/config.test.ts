@@ -38,6 +38,15 @@ describe("compliance via ConfigService", () => {
     config.reload();
     expect(config.getInstance("claude")!.optedInAuthMethods).toEqual([]);
   });
+  test("setInstanceOption: codexHome is a Codex setting and needs a folder that exists", () => {
+    const { config } = makeApp({ instances: [] });
+    config.setInstanceOption("codex", "codexHome", "/tmp");
+    expect(config.getInstance("codex")!.codexHome).toBe("/tmp");
+    expect(() => config.setInstanceOption("codex", "codexHome", "/no/such/folder")).toThrow("folder that exists");
+    expect(() => config.setInstanceOption("claude", "codexHome", "/tmp")).toThrow("Codex-only");
+    config.setInstanceOption("codex", "codexHome", "-");
+    expect(config.getInstance("codex")!.codexHome).toBeUndefined();
+  });
   test("setInstanceOption: claudeConfigDir and trustProjectMcp", () => {
     const { config } = makeApp({ instances: [] });
     config.setInstanceOption("claude", "claudeConfigDir", "/home/u/.claude-personal");

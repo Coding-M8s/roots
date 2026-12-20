@@ -57,6 +57,8 @@ export interface AgentInstanceConfig {
    * not a credential). Unset: inherit the user's own CLAUDE_CONFIG_DIR, else claude's default.
    */
   claudeConfigDir?: string;
+  /** Codex ChatGPT login mode only: CODEX_HOME folder that holds the login to use. */
+  codexHome?: string;
   enabled?: boolean;
 }
 

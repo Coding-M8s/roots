@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { AUTH_METHODS, assertNoSilentBillingChange, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import type { AgentInstanceConfig, DriverId } from "../core/types.ts";
 import type { InstanceRepo, PrefsRepo } from "../storage/repositories.ts";
@@ -138,19 +140,21 @@ export class ConfigService {
     this.save({ ...inst, optedInAuthMethods: (inst.optedInAuthMethods ?? []).filter((x) => x !== methodId) });
   }
 
-  /** Set a non-secret per-instance setting. `-` clears claudeConfigDir. */
+  /** Set a non-secret per-instance setting. `-` clears a folder setting. */
   setInstanceOption(instanceId: string, key: string, value: string) {
     const inst = this.require(instanceId);
-    if (inst.driverId !== "claude") throw new Error(`"${key}" is a Claude-only setting; "${instanceId}" is a ${inst.driverId} agent.`);
-    if (key === "claudeConfigDir") {
+    const only = key === "codexHome" ? "codex" : "claude";
+    if (inst.driverId !== only) throw new Error(`"${key}" is a ${only === "codex" ? "Codex" : "Claude"}-only setting; "${instanceId}" is a ${inst.driverId} agent.`);
+    if (key === "claudeConfigDir" || key === "codexHome") {
       const v = value === "-" ? undefined : value.replace(/^~(?=\/|$)/, process.env.HOME ?? "~");
-      if (v !== undefined && !v.trim()) throw new Error("claudeConfigDir must be a directory path, or - to clear it.");
-      this.save({ ...inst, claudeConfigDir: v });
+      if (v !== undefined && !v.trim()) throw new Error(`${key} must be a directory path, or - to clear it.`);
+      if (key === "codexHome" && v !== undefined && !(isAbsolute(v) && statSync(v, { throwIfNoEntry: false })?.isDirectory())) throw new Error(`codexHome must be the full path of a folder that exists: ${v}`);
+      this.save({ ...inst, [key]: v });
     } else if (key === "trustProjectMcp") {
       if (value !== "true" && value !== "false") throw new Error("trustProjectMcp must be true or false.");
       this.save({ ...inst, trustProjectMcp: value === "true" });
     } else {
-      throw new Error(`Unknown setting "${key}". Supported: claudeConfigDir, trustProjectMcp.`);
+      throw new Error(`Unknown setting "${key}". Supported: claudeConfigDir, trustProjectMcp, codexHome.`);
     }
   }
 

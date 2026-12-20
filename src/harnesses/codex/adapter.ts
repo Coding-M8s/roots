@@ -33,7 +33,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { checkAuthAllowed } from "../../core/compliance.ts";
-import { SiwcAuth, clientIdMissingDetail } from "../../core/siwc.ts";
+import { SiwcAuth, clientIdMissingDetail, fileSiwcLock } from "../../core/siwc.ts";
 import type {
   AgentAdapter,
   AccessLevel,
@@ -472,6 +472,7 @@ export class CodexAdapter implements AgentAdapter {
         delete: (n) => (c.deleteSecret ? c.deleteSecret(n) : Promise.resolve(false)),
       },
       prefs: c.prefs,
+      lock: fileSiwcLock(),
     });
     return this.siwcAuth;
   }
@@ -578,8 +579,9 @@ export class CodexAdapter implements AgentAdapter {
     const env: Record<string, string | undefined> = { ...(this.o.instance.env ?? {}), CODEX_API_KEY: undefined };
     const args = ["app-server"];
     if (exp === "chatgpt") {
-      // Default CODEX_HOME (the user's own Codex CLI sign-in). No API keys in env.
+      // The user's own Codex CLI sign-in: the codexHome setting, else their CODEX_HOME, else ~/.codex. No API keys in env.
       env.OPENAI_API_KEY = undefined;
+      if (this.o.instance.codexHome) env.CODEX_HOME = this.o.instance.codexHome;
     } else {
       const home = this.home();
       await mkdir(home, { recursive: true, mode: 0o700 });
@@ -646,7 +648,7 @@ export class CodexAdapter implements AgentAdapter {
     const acct = await this.readAccount(peer);
     const type = acct?.type;
     if (exp === "chatgpt") {
-      return type === "chatgpt" ? null : "Not signed in with ChatGPT. Run `codex login` in your terminal.";
+      return type === "chatgpt" ? null : `Not signed in with ChatGPT. Run \`${this.o.instance.codexHome ? `CODEX_HOME=${this.o.instance.codexHome} ` : ""}codex login\` in your terminal.`;
     }
     if (exp === "apiKey") {
       // The key lives in the env-key provider (no account object). Anything but "no account" /
@@ -741,6 +743,8 @@ export class CodexAdapter implements AgentAdapter {
       }
       return;
     }
+    // Plan limits belong to the account, not to a thread: any running turn can report them.
+    if (!t && !threadId && method === "account/rateLimits/updated") t = [...this.turns.values()].find((x) => !x.done);
     if (!t || t.done) return;
     const turnId: string | undefined = params?.turnId ?? params?.turn?.id;
     if (turnId) {

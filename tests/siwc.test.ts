@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  PREF_CLIENT_ID, PREF_HOST_ID, PREF_ISSUED_CLIENT_ID, SIWC, SIWC_SECRETS, SiwcAuth, buildAuthUrl, clientIdMissingDetail,
+  PREF_CLIENT_ID, PREF_HOST_ID, PREF_ISSUED_CLIENT_ID, SIWC, SIWC_SECRETS, SiwcAuth, buildAuthUrl, fileSiwcLock, clientIdMissingDetail,
   configuredClientId, exchangeCode, generatePkce, openBrowserCommand, redactAuthUrl, refreshGrant, type FetchLike,
 } from "../src/core/siwc.ts";
 import { openDb } from "../src/storage/db.ts";
@@ -228,5 +228,57 @@ describe("storage", () => {
     const rows = db.sqlite.query("select key, value_json from user_preferences").all() as { key: string; value_json: string }[];
     expect(rows.map((r) => r.key).sort()).toEqual([PREF_CLIENT_ID, PREF_HOST_ID, PREF_ISSUED_CLIENT_ID].sort());
     expect(JSON.stringify(rows)).not.toMatch(/ACCESS|REFRESH/);
+  });
+});
+
+describe("cross-process lock", () => {
+  const lockPath = () => join(mkdtempSync(join(tmpdir(), "roots-lock-")), "siwc.lock");
+  const seed = () => {
+    const secrets = new MemSecrets();
+    secrets.m.set(SIWC_SECRETS.refresh, "R0");
+    secrets.m.set(SIWC_SECRETS.access, "A0");
+    secrets.m.set(SIWC_SECRETS.expiresAt, String(Date.now() - 1000));
+    const prefs = new MemPrefs();
+    prefs.set(PREF_ISSUED_CLIENT_ID, "client_x");
+    return { secrets, prefs };
+  };
+
+  test("two instances sharing secrets and lock make one token request", async () => {
+    const path = lockPath();
+    const { secrets, prefs } = seed();
+    secrets.m.set(SIWC_SECRETS.scopes, SIWC.scope);
+    const m = mockFetch({ token: () => ({ json: { access_token: "A1", refresh_token: "R1", expires_in: 3600, scope: SIWC.scope } }) });
+    const mk = () => new SiwcAuth({ secrets, prefs, env: { ROOTS_OPENAI_SIWC_CLIENT_ID: "client_x" }, fetch: m.f, lock: fileSiwcLock(path) });
+    const [a, b] = await Promise.all([mk().getAccessToken(), mk().getAccessToken()]);
+    expect([a, b]).toEqual(["A1", "A1"]);
+    expect(m.calls.filter((c) => c.url === SIWC.tokenUrl).length).toBe(1);
+  });
+
+  test("a holder killed with SIGKILL does not block others", async () => {
+    const path = lockPath();
+    const child = Bun.spawn(["bun", "-e", `import { fileSiwcLock } from ${JSON.stringify(join(import.meta.dir, "../src/core/siwc.ts"))};
+      fileSiwcLock(${JSON.stringify(path)}).run(async () => { console.log("held"); await new Promise((r) => { globalThis.keep = r; setInterval(() => {}, 1000); }); });`], { stdout: "pipe", stderr: "ignore" });
+    const reader = child.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("held");
+    // While held, a short wait fails with a clear error.
+    await expect(fileSiwcLock(path, { timeoutMs: 150 }).run(async () => 1)).rejects.toThrow(/did not finish/);
+    child.kill("SIGKILL");
+    await child.exited;
+    expect(await fileSiwcLock(path, { timeoutMs: 5000 }).run(async () => "ok")).toBe("ok");
+  });
+
+  test("logout waits for a renewal and nothing restores tokens afterwards", async () => {
+    const path = lockPath();
+    const { secrets, prefs } = seed();
+    secrets.m.set(SIWC_SECRETS.scopes, SIWC.scope);
+    const env = { ROOTS_OPENAI_SIWC_CLIENT_ID: "client_x" };
+    const m = mockFetch({ token: () => ({ json: { access_token: "A1", refresh_token: "R1", expires_in: 3600, scope: SIWC.scope } }) });
+    const a = new SiwcAuth({ secrets, prefs, env, fetch: m.f, lock: fileSiwcLock(path) });
+    const b = new SiwcAuth({ secrets, prefs, env, fetch: m.f, lock: fileSiwcLock(path) });
+    const r = a.getAccessToken().catch(() => "signed out"); // either order is fine: renewal first, or no token left
+    await b.logout({ retries: 0 });
+    await r;
+    expect(secrets.m.has(SIWC_SECRETS.access)).toBe(false);
+    expect(secrets.m.has(SIWC_SECRETS.refresh)).toBe(false);
   });
 });
