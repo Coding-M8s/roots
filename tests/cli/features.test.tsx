@@ -10,6 +10,7 @@ import { DiffView, commentsToPrompt, diffRows, type ReviewComment } from "../../
 import { QuestionPrompt } from "../../src/cli/components/QuestionPrompt.tsx";
 import { patchFiles } from "../../src/cli/sessionCommands.ts";
 import { serveTasks } from "../../src/cli/tasks.ts";
+import { signInCommand } from "../../src/cli/login.ts";
 import { SessionPool } from "../../src/core/pool.ts";
 import type { QuestionAnswers } from "../../src/core/types.ts";
 import { makeApp, tempDbPath, waitFor } from "../helpers.ts";
@@ -82,6 +83,28 @@ describe("/model list", () => {
     await a.type(KEY.enter);
     await waitFor(() => a.ctl.getState().session?.activeInstanceId === "mock-b");
     expect(a.ctl.getState().session?.activeModelId).toBe("gpt-x");
+  });
+});
+
+describe("/login", () => {
+  test("builds the sign-in command with the account folder of each agent", () => {
+    const claude = signInCommand({ driverId: "claude", claudeConfigDir: "/acc/claude" }, "/bin/claude", { PATH: "x", ANTHROPIC_API_KEY: "k" });
+    expect(claude?.argv).toEqual(["/bin/claude", "auth", "login"]);
+    expect(claude?.env.CLAUDE_CONFIG_DIR).toBe("/acc/claude");
+    expect(claude?.env.ANTHROPIC_API_KEY).toBeUndefined();
+    const codex = signInCommand({ driverId: "codex", codexHome: "/acc/codex", env: { A: "1" } }, "/bin/codex", { PATH: "x" });
+    expect(codex?.argv).toEqual(["/bin/codex", "login"]);
+    expect(codex?.env).toMatchObject({ CODEX_HOME: "/acc/codex", A: "1", PATH: "x" });
+    expect(signInCommand({ driverId: "mock" }, "/bin/m")).toBeUndefined();
+  });
+
+  test("the menu shows signed in and not signed in", async () => {
+    const a = await app({ mocks: { "mock-b": { authReady: false } } });
+    await a.enter("/login");
+    await a.shows("signed in");
+    await a.shows("not signed in");
+    expect(a.r.lastFrame()).toContain("mock-a");
+    expect(a.r.lastFrame()).toContain("mock-b");
   });
 });
 

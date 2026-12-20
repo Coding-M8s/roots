@@ -83,6 +83,8 @@ roots agents
 
 Look at the `AUTH` column. `ready` means that you can use the agent. If you see `not ready`, read the `NOTE` column. It tells you what to do.
 
+To sign in, type `/login` in Roots. It lists each agent and who it is signed in as. Press Enter on an agent to run its own sign-in command. Roots never sees what you type. `roots login` does the same outside the chat. `/agents` shows one short line for each agent.
+
 ### Use your plan, not an API key
 
 > **Warning: this can put your account at risk.**
@@ -131,7 +133,7 @@ roots auth optin grok grok_login
 **Antigravity**
 
 ```sh
-agy acp --login
+agy login
 roots auth use antigravity antigravity_login --confirm-billing-change
 roots auth optin antigravity antigravity_login
 ```
