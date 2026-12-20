@@ -13,7 +13,7 @@ import { ActiveStreamingResponse } from "./components/ActiveStreamingResponse.ts
 import { AgentPicker } from "./components/AgentPicker.tsx";
 import { ConfirmPrompt } from "./components/ConfirmPrompt.tsx";
 import { ErrorNotice } from "./components/ErrorNotice.tsx";
-import { AllModelsPicker, ModelPicker, modelSource } from "./components/ModelPicker.tsx";
+import { AllModelsPicker, ModelPicker, modelSource, opencodeBilling } from "./components/ModelPicker.tsx";
 import { PermissionPrompt } from "./components/PermissionPrompt.tsx";
 import { Picker } from "./components/Picker.tsx";
 import { PromptComposer } from "./components/PromptComposer.tsx";
@@ -51,10 +51,16 @@ interface ProjectRun { name: string; output: string; abort: AbortController }
 
 /** Model name and provider for the status line. */
 function footerModel(agent: AgentView | undefined, id: string | null | undefined): { model: string; provider?: string } {
-  if (!id || id === "default") return { model: "default" };
+  if (!id || id === "default") {
+    // Name the model that "default" means: Claude lists it as "Opus 5.5 · …", Codex marks its default model.
+    const d = agent?.models.find((x) => x.isDefault || x.id === "default");
+    const name = d ? (d.id === "default" ? d.description?.split(" · ")[0] : d.displayName) : undefined;
+    const src = agent ? modelSource(agent, d?.id ?? "x").provider : "";
+    return { model: name ? `${name} (default)` : "default", provider: src.includes(" via ") ? src.replace(/ via .*$/, "") : undefined };
+  }
   const m = agent?.models.find((x) => x.id === id);
   const src = agent ? modelSource(agent, id) : undefined;
-  return { model: m?.displayName && m.displayName !== id ? m.displayName : src?.name ?? id, provider: src?.provider.replace(/ via .*$/, "") };
+  return { model: m?.displayName && m.displayName !== id ? m.displayName : src?.name ?? id, provider: src?.provider.includes(" via ") ? src.provider.replace(/ via .*$/, "") : undefined };
 }
 
 export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbPath, initial, imagePrinted }: AppProps) {
@@ -354,8 +360,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
           agent={agentName(state, sess.activeInstanceId)}
           {...footerModel(agent, sess.activeModelId)}
           modelId={sess.activeModelId ?? undefined}
-          plan={accountText(agent?.auth).split(" · ")[0]?.match(/plan$/i) ? accountText(agent?.auth).split(" · ")[0] : undefined}
+          plan={agent?.driverId === "opencode" && sess.activeModelId ? opencodeBilling(sess.activeModelId, agent.auth?.account?.label)
+            : accountText(agent?.auth).split(" · ")[0]?.match(/plan$/i) ? accountText(agent?.auth).split(" · ")[0] : undefined}
           limits={sess.activeInstanceId ? ctl.limits(sess.activeInstanceId)?.windows : undefined}
+          limitsAt={sess.activeInstanceId ? ctl.limits(sess.activeInstanceId)?.ts : undefined}
           billing={agentBilling(agent)}
           cwd={cwdName(sess.projectPath)}
           title={sess.title}

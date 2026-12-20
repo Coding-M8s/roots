@@ -23,6 +23,8 @@ export interface FooterProps {
   context?: { tokens: number; window?: number };
   /** Last plan limits the agent reported. */
   limits?: LimitWindow[];
+  /** When the agent last reported the limits (ms). Old values are marked with their age. */
+  limitsAt?: number;
   branch?: string | null;
   /** Sessions that work or wait in the background. */
   background?: number;
@@ -37,6 +39,7 @@ export function contextText(c: { tokens: number; window?: number }): { text: str
   return { text: `${"▰".repeat(fill)}${"▱".repeat(BAR - fill)} ${pct}% · ${compactNumber(c.tokens)}/${compactNumber(c.window)}`, pct };
 }
 
+const ago = (ms: number) => ms < 3_600_000 ? `${Math.round(ms / 60_000)}m` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)}h` : `${Math.round(ms / 86_400_000)}d`;
 const short = (l: string) => /^5\s*h/i.test(l) ? "5h" : /week/i.test(l) ? "week" : l.toLowerCase();
 /** Account-wide windows, plus a model's own window only while that model is chosen ("week opus 12%"). */
 export function limitsText(w: LimitWindow[], model?: string): string {
@@ -49,7 +52,11 @@ export function limitsText(w: LimitWindow[], model?: string): string {
 export function StatusFooter(p: FooterProps) {
   const { columns } = useWindowSize();
   const ctx = p.context ? contextText(p.context) : undefined;
-  const lim = p.limits?.length ? limitsText(p.limits, p.modelId ?? p.model) : "";
+  // A window past its reset time no longer says anything true, so it is left out.
+  const now = Date.now();
+  const live = (p.limits ?? []).filter((w) => !w.resetsAt || w.resetsAt > now);
+  const age = p.limitsAt ? now - p.limitsAt : 0;
+  const lim = live.length ? limitsText(live, p.modelId ?? p.model) + (age > 15 * 60_000 ? ` (${ago(age)} ago)` : "") : "";
   const top = [p.agent, p.provider ? `${p.model} (${p.provider})` : p.model, p.plan ?? billingLabel(p.billing), ...(lim ? [lim] : [])].join(" · ");
   const bottom = [
     ...(p.access === "full" ? ["FULL ACCESS"] : p.access ? [`access: ${p.access}`] : []),

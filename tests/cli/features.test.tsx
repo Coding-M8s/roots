@@ -58,7 +58,7 @@ describe("/model list", () => {
     await a.type("b");
     await a.type(KEY.enter);
     await a.shows("gpt-x");
-    expect(a.r.lastFrame()).not.toContain("mock-1");
+    expect(a.r.lastFrame()!.split("type to filter")[0]).not.toContain("mock-1");
     await a.type(KEY.esc);
     await a.shows("Choose an agent");
     expect(a.r.lastFrame()).not.toContain("gpt-x");
@@ -70,7 +70,7 @@ describe("/model list", () => {
     await a.type("SONNET");
     expect(a.r.lastFrame()).toContain("sonnet-y");
     expect(a.r.lastFrame()).not.toContain("gpt-x");
-    expect(a.r.lastFrame()).not.toContain("mock-1");
+    expect(a.r.lastFrame()!.split("type to filter")[0]).not.toContain("mock-1");
   });
   test("choosing a model of another agent switches agent and model", async () => {
     const a = await app(two);

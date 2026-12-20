@@ -12,6 +12,17 @@ const PROVIDERS: Record<string, string> = {
 };
 const AGENT_PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", antigravity: "Google" };
 
+/** How an OpenCode model is paid for, from its provider and OpenCode's logins: "OpenRouter key", "free". */
+export function opencodeBilling(modelId: string, accountLabel = ""): string {
+  const p = modelId.split("/")[0] ?? "";
+  const login = new RegExp(`(?:^|[ :·])${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} (key|env key|plan login|login)(?! \\(not used\\))`).exec(accountLabel.toLowerCase());
+  if (/(^|[-:])free$/.test(modelId)) return "free";
+  if (login) return `${PROVIDERS[p] ?? p} ${login[1] === "env key" ? "key" : login[1]}`;
+  if (p === "opencode") return "OpenCode Zen";
+  if (p === "ollama") return "local";
+  return "billing unknown";
+}
+
 /** Who serves a model, and through which agent: "Anthropic via Claude Code", "OpenRouter via OpenCode". */
 export function modelSource(a: Pick<AgentView, "driverId" | "displayName">, modelId: string): { provider: string; name: string } {
   const slash = modelId.indexOf("/");
