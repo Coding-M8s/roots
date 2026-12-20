@@ -89,6 +89,14 @@ export function createOpencodeAdapter(
       const g = evaluateOpencodeModel(instance, modelId, creds);
       return g.allowed ? null : g.reason;
     },
+    account: async () => {
+      // e.g. "Logins: openrouter key · openai plan login (not used)". Names and methods only, never a secret.
+      const creds = await credentials();
+      if (!creds.length) return { label: "No logins: free OpenCode models only" };
+      const kind = { api: "key", oauth: "plan login", env: "env key", other: "login" } as const;
+      const parts = creds.map((c) => `${c.provider} ${kind[c.type]}${evaluateOpencodeModel(instance, `${c.provider}/x`, creds).allowed ? "" : " (not used)"}`);
+      return { label: `Logins: ${[...new Set(parts)].join(" · ")}` };
+    },
     annotateModels: async (models) => {
       const creds = await credentials();
       return models.map((m) => {

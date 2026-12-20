@@ -76,6 +76,10 @@ describe("opencode auth list, OpenCode 2.6", () => {
     const gate = (m: string) => evaluateOpencodeModel({ optedInAuthMethods: [] }, m, c).allowed;
     expect([gate("openai/gpt-6"), gate("anthropic/claude-x"), gate("openrouter/x/y")]).toEqual([false, false, true]);
   });
+  test("the account line names each login and marks plan logins that Roots does not use", async () => {
+    const a = createOpencodeAdapter({ id: "opencode", driverId: "opencode", displayName: "OpenCode" } as any, {} as any, {}, { runAuthList: async () => JSON_LIST });
+    expect(await (a as any).cfg.account()).toEqual({ label: "Logins: openai plan login (not used) · openrouter key · anthropic plan login (not used)" });
+  });
   test("text that Roots cannot read refuses, it never means no logins", () => {
     expect(() => parseOpencodeAuthList("OpenAI      OAuth                       stored\nOpenRouter  OpenRouter  stored\n")).toThrow("cannot read");
     expect(parseOpencodeAuthList("┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n")).toEqual([]);
