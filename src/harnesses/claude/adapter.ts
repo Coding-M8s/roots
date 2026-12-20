@@ -411,7 +411,7 @@ export class ClaudeAdapter implements AgentAdapter {
       return { ...base, ready: true, detail: "login not verified" };
     }
     const st = parseAuthStatus(r.stdout);
-    if (!st) return { ...base, ready: true, detail: "login not verified" };
+    if (!st) return { ...base, ready: true, detail: "login not verified", ...(this.o.instance.claudeConfigDir ? { account: { folder: this.o.instance.claudeConfigDir } } : {}) };
     if (!st.loggedIn) return { ...base, ready: false, detail: "Not logged in. Run `claude auth login` (or `claude` then /login) with the same CLAUDE_CONFIG_DIR." };
     const plan = st.plan ? `${st.plan[0]!.toUpperCase()}${st.plan.slice(1)} plan` : undefined;
     const label = [plan, st.email].filter(Boolean).join(" · ");
