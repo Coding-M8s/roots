@@ -13,7 +13,7 @@ import { ACCESS_LEVELS, type AccessLevel } from "../core/types.ts";
 import { compactNumber, parsePeriod, usageTotals, type UsageGroup } from "../core/usage.ts";
 import { create as createWorktree, remove as removeWorktree } from "../core/worktrees.ts";
 import type { NewSession, SessionRow } from "../storage/repositories.ts";
-import { WatchStore, startSchedule } from "./automation.ts";
+import { WatchStore, assertWatchable, startSchedule } from "./automation.ts";
 import { agentName, cwdName, findAgent, printable, relTime, table, untilTime } from "./format.ts";
 import type { SlashCtx } from "./slashHandlers.ts";
 import { SLASH_COMMANDS } from "./slash.ts";
@@ -223,6 +223,7 @@ async function pr(ctx: SlashCtx, arg: string) {
       return ctx.open({ kind: "confirm", message: `Post this comment on pull request #${n} as you?\n${text}`, onYes: async () => { await hosting.commentPr(cwd, n, text); ctx.say("Comment posted.", "dim"); } });
     }
     case "watch": {
+      assertWatchable(ctx.pool, s);
       const n = await known();
       const p = await hosting.getPr(cwd, n);
       if (p.state !== "open") throw new Error(`Pull request #${n} is ${p.state}.`);

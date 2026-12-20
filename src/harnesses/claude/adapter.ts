@@ -286,12 +286,12 @@ class InputStream implements AsyncIterable<any> {
 }
 
 const LIMIT_LABELS: Record<string, string> = { five_hour: "5 hours", seven_day: "Weekly", seven_day_opus: "Weekly (Opus)", seven_day_sonnet: "Weekly (Sonnet)", seven_day_overage_included: "Weekly (incl. overage)", overage: "Overage" };
-/** SDK rate_limit_event -> limit windows. Utilization up to 1 is a fraction, above that already a percent. Undefined without usable percent data. */
+/** SDK rate_limit_event -> limit windows. Utilization is a fraction of the limit and can pass 1. Undefined without usable percent data. */
 export function limitWindows(info: any): LimitWindow[] | undefined {
   const u = info?.utilization;
   if (typeof u !== "number" || !Number.isFinite(u) || u < 0) return undefined;
   const r = info.resetsAt;
-  return [{ label: LIMIT_LABELS[info.rateLimitType] ?? "Plan limit", usedPercent: Math.min(100, u <= 1 ? u * 100 : u), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}) }];
+  return [{ label: LIMIT_LABELS[info.rateLimitType] ?? "Plan limit", usedPercent: Math.min(100, u * 100), ...(typeof r === "number" ? { resetsAt: r < 1e12 ? r * 1000 : r } : {}) }];
 }
 
 /** AskUserQuestion input -> Roots questions (ids q0, q1, ...). */
@@ -728,6 +728,8 @@ export class ClaudeAdapter implements AgentAdapter {
       const i = t?.input;
       return clip(String(i?.description ?? i?.subagent_type ?? t?.name ?? "subagent"), 80);
     };
+    // A steered message that joins a running turn is often named only on the result, not on an assistant message.
+    const answered = () => { for (const u of Array.isArray(m.user_message_uuids) ? m.user_message_uuids : m.user_message_uuid ? [m.user_message_uuid] : []) st.steered.delete(u); };
     switch (m?.type) {
       case "system": {
         if (m.subtype === "compact_boundary") { push({ type: "context.compacted" }); return; }
@@ -774,7 +776,7 @@ export class ClaudeAdapter implements AgentAdapter {
         const msg = m.message;
         const blocks: any[] = Array.isArray(msg?.content) ? msg.content : [];
         if (!m.parent_tool_use_id) {
-          for (const u of Array.isArray(m.user_message_uuids) ? m.user_message_uuids : m.user_message_uuid ? [m.user_message_uuid] : []) st.steered.delete(u);
+          answered();
           const u = msg?.usage;
           if (u && typeof u.input_tokens === "number") {
             st.ctxTokens = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
@@ -815,6 +817,7 @@ export class ClaudeAdapter implements AgentAdapter {
         return;
       }
       case "result": {
+        answered();
         const u = m.usage ?? {};
         // Totals in the result are cumulative per session, so this turn's cost is the difference to the last total we saw.
         // A resumed session we have no baseline for gets no cost rather than a wrong one.

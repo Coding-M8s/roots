@@ -72,7 +72,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
 
   useEffect(() => {
     const off = [pool.onChange(bump), pool.onNotice((n) => { say(n.text, n.kind === "failed" ? "error" : "info"); process.stdout.write("\x07"); })];
-    const auto = automation ? new Automation(pool, dataDir, (t, bad) => say(t, bad ? "error" : "info")) : undefined;
+    const auto = automation ? new Automation(pool, dataDir, (t, bad) => say(printable(t), bad ? "error" : "info")) : undefined;
     auto?.start();
     return () => { off.forEach((f) => f()); auto?.stop(); };
   }, []);
@@ -86,8 +86,11 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
           if (initial?.resume) await ctl.resumeSession(initial.resume);
           else if (initial?.continue) (await ctl.resumeLatest(cwd)) ?? (await ctl.newSession(cwd));
           else await ctl.newSession(cwd);
-          if (initial?.agent) await ctl.switchAgent(initial.agent, initial.model);
-          else if (initial?.model) await ctl.setModel(initial.model);
+          // Never go on silently with another agent: that could bill another account.
+          if (initial?.agent && !(await ctl.switchAgent(initial.agent, initial.model))) {
+            throw new Error(`Could not start with "${initial.agent}": ${ctl.getState().error ?? "unknown reason"}. This session uses ${agentName(ctl.getState(), ctl.getState().session?.activeInstanceId ?? null)}. Select an agent with /agent.`);
+          }
+          if (!initial?.agent && initial?.model) await ctl.setModel(initial.model);
         }
         readyRef.current = !dead;
       } catch (e) {

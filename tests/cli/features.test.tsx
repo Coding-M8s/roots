@@ -76,6 +76,13 @@ describe("composer during a turn", () => {
   });
 });
 
+test("an unknown --agent is reported, not replaced silently", async () => {
+  const t = makeApp();
+  await t.ctl.init();
+  const r = mount(<App controller={t.ctl} cwd="/tmp/proj" dataDir={tmp()} dbPath="/tmp/x.db" initial={{ agent: "typo" }} />);
+  await waitFor(() => !!r.lastFrame()?.includes('Could not start with "typo"'), 3000);
+});
+
 describe("slash commands", () => {
   test("/access full needs a yes; no keeps the old level", async () => {
     const a = await app();
@@ -179,6 +186,26 @@ describe("slash commands", () => {
     await a.enter('/schedule add "daily 09:00" check the logs');
     await a.shows("Scheduled");
     expect(a.repos.schedules.list()[0]).toMatchObject({ prompt: "check the logs", rule: "daily 09:00", access: "ask", enabled: 1 });
+  });
+  test("/pr watch refuses full access", async () => {
+    const a = await app();
+    a.ctl.setAccess("full");
+    await a.enter("/pr watch 7");
+    await a.shows("cannot start work with full access");
+    expect(a.config.preferences.get("prWatches")).toBeUndefined();
+  });
+  test("/side and /bring leave the main session alone and carry the answer", async () => {
+    const a = await app();
+    await a.enter("main question");
+    await waitFor(() => a.ctl.getState().messages.some((m) => m.role === "assistant"));
+    const id = a.ctl.getState().session!.id;
+    const before = a.repos.messages.listBySession(id).length;
+    await a.enter("/side what is this");
+    await waitFor(() => a.pool.current.getState().session!.kind === "side" && !a.pool.current.getState().busy && a.adapter("mock-a").received.length === 2);
+    await a.enter("/bring");
+    await waitFor(() => a.pool.current.getState().session!.id === id);
+    await a.shows("From a side session");
+    expect(a.repos.messages.listBySession(id).length).toBe(before);
   });
   test("an unknown command says how to reach the agent", async () => {
     const a = await app();

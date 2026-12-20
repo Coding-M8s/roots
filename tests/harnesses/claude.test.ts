@@ -415,6 +415,24 @@ describe("claude adapter", () => {
       expect(await a.steer(s, "late")).toBe(false);
     });
 
+    test("steer: a message named only on the result ends the turn at once", async () => {
+      let a!: ClaudeAdapter;
+      const s = session();
+      const cap: Captured = { closed: false };
+      a = adapter(fakeQuery(async function* () {
+        yield init();
+        const it = cap.params!.prompt[Symbol.asyncIterator]();
+        await it.next();
+        await a.steer(s, "more");
+        const m = (await it.next()).value;
+        yield { ...ok, user_message_uuids: [m.uuid] };
+        await new Promise(() => {}); // the program keeps waiting for input
+      }, cap));
+      const t = Date.now();
+      expect(types(await run(a, req, s)).at(-1)).toBe("turn.completed");
+      expect(Date.now() - t).toBeLessThan(2000);
+    });
+
     test("steer: a result before the steered message is answered does not end the turn", async () => {
       let a!: ClaudeAdapter;
       const s = session();
