@@ -35,7 +35,7 @@ describe("agy version gate", () => {
     expect(parseAgyVersion(undefined)).toBeUndefined();
   });
   test("refuses below 1.5.1, accepts 1.5.1 and newer, never blocks on unparseable", () => {
-    const msg = "Roots needs Antigravity CLI 1.5.1 or later. Run `agy update`.";
+    const msg = "Roots needs Antigravity CLI 1.5.1 or later. Run the install command again: curl -fsSL https://antigravity.google/cli/install.sh | bash";
     expect(agyVersionProblem("1.5.0")).toBe(msg);
     expect(agyVersionProblem("agy_acp_server_1.4.99")).toBe(msg);
     expect(agyVersionProblem("0.9.0")).toBe(msg);
@@ -103,7 +103,7 @@ describe("antigravity adapter over fakes", () => {
 
   test("antigravity_login: auth-required error (-32000) becomes the sign-in message", async () => {
     const t = mk(loginInst, [], OK, { sessionError: { code: -32000, message: "Authentication required" } });
-    await expect(t.ad.createSession(opts)).rejects.toThrow("Antigravity is not signed in. Run `agy` or `agy acp --login` in your terminal.");
+    await expect(t.ad.createSession(opts)).rejects.toThrow("Antigravity is not signed in. Run `agy login` in your terminal.");
     // another error code is shown as it is
     const o = mk(loginInst, [], OK, { sessionError: { code: -32603, message: "boom" } });
     await expect(o.ad.createSession(opts)).rejects.toThrow("boom");
@@ -125,8 +125,8 @@ describe("antigravity adapter over fakes", () => {
 
   test("version gate: old CLI is refused before spawn and in status; unparseable passes", async () => {
     const old = mk(keyInst, [], { runVersion: async () => "1.5.0" });
-    expect(await old.ad.getAuthStatus()).toMatchObject({ ready: false, detail: "Roots needs Antigravity CLI 1.5.1 or later. Run `agy update`." });
-    await expect(old.ad.createSession(opts)).rejects.toThrow("Roots needs Antigravity CLI 1.5.1 or later. Run `agy update`.");
+    expect(await old.ad.getAuthStatus()).toMatchObject({ ready: false, detail: "Roots needs Antigravity CLI 1.5.1 or later. Run the install command again: curl -fsSL https://antigravity.google/cli/install.sh | bash" });
+    await expect(old.ad.createSession(opts)).rejects.toThrow("Roots needs Antigravity CLI 1.5.1 or later. Run the install command again: curl -fsSL https://antigravity.google/cli/install.sh | bash");
     expect(old.fake.received).toEqual([]);
     const odd = mk(keyInst, [], { runVersion: async () => "weird build" });
     expect((await odd.ad.getAuthStatus()).ready).toBe(true);

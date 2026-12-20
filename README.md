@@ -133,7 +133,7 @@ roots auth optin grok grok_login
 **Antigravity**
 
 ```sh
-agy acp --login
+agy login
 roots auth use antigravity antigravity_login --confirm-billing-change
 roots auth optin antigravity antigravity_login
 ```

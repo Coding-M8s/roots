@@ -19,8 +19,8 @@ import { AcpAdapter } from "../acp/adapter.ts";
 import { runCommand, stripAnsi } from "../util.ts";
 
 export const AGY_MIN_VERSION: [number, number, number] = [1, 5, 1];
-const VERSION_MESSAGE = "Roots needs Antigravity CLI 1.5.1 or later. Run `agy update`.";
-const NOT_SIGNED_IN = "Antigravity is not signed in. Run `agy` or `agy acp --login` in your terminal.";
+const VERSION_MESSAGE = "Roots needs Antigravity CLI 1.5.1 or later. Run the install command again: curl -fsSL https://antigravity.google/cli/install.sh | bash";
+const NOT_SIGNED_IN = "Antigravity is not signed in. Run `agy login` in your terminal.";
 
 /** Inherited variables removed from the child env in both modes (GEMINI_API_KEY is handled per mode). */
 export const STRIPPED_ENV = [
