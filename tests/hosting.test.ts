@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gitOk } from "../src/core/git.ts";
-import { createHosting, diffPrState, providerFromUrl, type PrInfo, type Runner } from "../src/core/hosting.ts";
+import { createHosting, diffPrState, editHosts, parseHostName, providerFromUrl, type PrInfo, type Runner } from "../src/core/hosting.ts";
 
 const saved: Record<string, string | undefined> = {};
 const dirs: string[] = [];
@@ -62,7 +62,7 @@ describe("provider detection", () => {
     const gl = await repo("git@gitlab.com:o/r.git");
     await expect(createHosting(async () => ({ code: 1, stdout: "", stderr: "" })).getPr(gl, 1)).rejects.toThrow("Run: glab auth login");
     const none = await repo("https://example.org/x.git");
-    await expect(out.getPr(none, 1)).rejects.toThrow("only GitHub (gh) and GitLab (glab)");
+    await expect(out.getPr(none, 1)).rejects.toThrow("run: roots host example.org github");
   });
 });
 
@@ -157,6 +157,27 @@ describe("gitlab", () => {
     expect(p).toMatchObject({ number: 5, state: "open", draft: true, mergeable: "conflicting", headSha: "dead", commentCount: 3 });
     expect(p.checks.failed).toBe(1);
   });
+
+  test("comments use documented options: ndjson pages in, the notes API out", async () => {
+    const d = await repo("git@gitlab.com:o/r.git");
+    const note = (body: string, o = {}) => JSON.stringify({ author: { username: "ana" }, body, created_at: "2026-01-01T00:00:00Z", ...o });
+    const f = fake((c) => c.args.includes("ndjson") ? { stdout: `${note("one")}\n${note("noise", { system: true })}\n${note("two")}\n` } : undefined);
+    const h = createHosting(f.run);
+    expect((await h.prComments(d, 5)).map((c) => c.body)).toEqual(["one", "two"]);
+    await h.commentPr(d, 5, "@file stays text");
+    expect(f.calls.at(-1)!.args).toEqual(["api", "--method", "POST", "projects/:id/merge_requests/5/notes", "--raw-field", "body=@file stays text"]);
+    expect(f.calls.some((c) => c.args.includes("--slurp"))).toBe(false);
+  });
+
+  test("a merge that waits for the pipeline is not reported as merged", async () => {
+    const d = await repo("git@gitlab.com:o/r.git");
+    let state = "opened", after = "opened";
+    const f = fake((c) => c.args[1] === "view" ? { stdout: JSON.stringify({ iid: 5, web_url: "u", title: "t", state, sha: "deadbeef" }) } : c.args[1] === "merge" ? (state = after, { stdout: "" }) : undefined);
+    const h = createHosting(f.run);
+    expect(await h.mergePr(d, 5, { method: "merge", expectedHeadSha: "deadbeef" })).toBe(false);
+    after = "merged";
+    expect(await h.mergePr(d, 5, { method: "merge", expectedHeadSha: "deadbeef" })).toBe(true);
+  });
 });
 
 describe("diffPrState", () => {
@@ -174,5 +195,61 @@ describe("diffPrState", () => {
     expect(diffPrState(base, { ...base, headSha: "bbbbbbb2" })).toEqual(["New commit pushed (bbbbbbb)."]);
     expect(diffPrState(base, { ...base, state: "merged", commentCount: 5 })).toEqual(["Pull request #7 was merged."]);
     expect(diffPrState(base, { ...base, state: "closed" })).toEqual(["Pull request #7 was closed."]);
+  });
+});
+
+describe("self-hosted servers", () => {
+  test("a saved name wins, exact and case-insensitive; built-in names work without it", () => {
+    const hosts = { "git.example.com": "gitlab", "Code.Corp.IO": "github" } as const;
+    expect(providerFromUrl("https://GIT.example.com/o/r.git", hosts)).toBe("gitlab");
+    expect(providerFromUrl("git@code.corp.io:o/r.git", hosts)).toBe("github");
+    expect(providerFromUrl("ssh://git@git.example.com:2222/o/r.git", hosts)).toBe("gitlab");
+    expect(providerFromUrl("https://git.example.com.evil.net/o/r", hosts)).toBeUndefined();
+    expect(providerFromUrl("https://github.com/o/r")).toBe("github");
+    expect(providerFromUrl("https://github.example.com/o/r", { "github.example.com": "gitlab" })).toBe("gitlab");
+  });
+
+  test("host names are validated", () => {
+    expect(parseHostName(" Git.Example.COM ")).toBe("git.example.com");
+    for (const bad of ["https://git.example.com", "git.example.com:22", "git.example.com/x", "a@b.com", "", "-x.com", "a b"]) expect(() => parseHostName(bad)).toThrow("plain server name");
+  });
+
+  test("editHosts lists, sets and removes", () => {
+    const m = new Map<string, unknown>();
+    const prefs = { get: <T,>(k: string) => m.get(k) as T | undefined, set: (k: string, v: unknown) => void m.set(k, v) };
+    expect(editHosts(prefs, [])).toContain("No saved servers");
+    expect(editHosts(prefs, ["Git.Example.com", "gitlab"])).toContain("glab auth login --hostname git.example.com");
+    expect(m.get("hostProviders")).toEqual({ "git.example.com": "gitlab" });
+    expect(editHosts(prefs, [])).toContain("git.example.com  gitlab");
+    expect(() => editHosts(prefs, ["git.example.com", "svn"])).toThrow("github or gitlab");
+    editHosts(prefs, ["git.example.com", "-"]);
+    expect(m.get("hostProviders")).toEqual({});
+  });
+
+  test("the saved name picks the CLI and its sign-in check uses that host", async () => {
+    const d = await repo("git@git.example.com:o/r.git");
+    const seen: string[][] = [];
+    const run: Runner = async (cmd, args) => { seen.push([cmd, ...args]); return { code: 0, stdout: "[]", stderr: "" }; };
+    await expect(createHosting(run, () => undefined).listPrs(d)).rejects.toThrow("roots host git.example.com gitlab");
+    expect(seen.length).toBe(0);
+    const h = createHosting(run, () => ({ "git.example.com": "gitlab" }));
+    await h.listPrs(d); await h.listPrs(d);
+    expect(seen[0]).toEqual(["glab", "auth", "status", "--hostname", "git.example.com"]);
+    expect(seen.filter((c) => c[1] === "auth").length).toBe(1); // cached per host
+    expect(seen[1]![1]).toBe("mr");
+    // another host in the same CLI is checked on its own
+    const d2 = await repo("https://other.example.com/o/r.git");
+    await createHosting(run, () => ({ "other.example.com": "gitlab", "git.example.com": "gitlab" })).listPrs(d2);
+    expect(seen.some((c) => c.includes("other.example.com") && c[1] === "auth")).toBe(true);
+  });
+
+  test("ready cache key includes the host", async () => {
+    const a = await repo("https://git.a.example/o/r.git");
+    const b = await repo("https://git.b.example/o/r.git");
+    const checked: string[] = [];
+    const run: Runner = async (_c, args) => { if (args[0] === "auth") checked.push(args[3]!); return { code: 0, stdout: "[]", stderr: "" }; };
+    const h = createHosting(run, () => ({ "git.a.example": "github", "git.b.example": "github" }));
+    await h.listPrs(a); await h.listPrs(b); await h.listPrs(a);
+    expect(checked).toEqual(["git.a.example", "git.b.example"]);
   });
 });

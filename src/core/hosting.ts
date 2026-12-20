@@ -41,10 +41,49 @@ const LOGIN = { gh: "gh auth login", glab: "glab auth login" };
 const brief = (s: string) => s.trim().split("\n").filter(Boolean).slice(-4).join("\n");
 const ts = (s?: string | null) => (s ? Date.parse(s) || 0 : 0);
 
-/** github.com / GitHub Enterprise -> gh; hosts containing "gitlab" -> glab. */
-export function providerFromUrl(url: string): Provider | undefined {
-  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)/i.exec(url.trim());
-  const host = m?.[1]?.toLowerCase() ?? "";
+/** Saved mapping of a server name to its kind (`roots host`). Read on every call, so a change applies at once. */
+export type HostMap = Record<string, Provider>;
+let savedHosts: () => HostMap | undefined = () => undefined;
+export function setHostProviders(get: () => HostMap | undefined) { savedHosts = get; }
+
+/** A plain server name such as `git.example.com`: no scheme, port, path or user. Returns it in lower case. */
+export function parseHostName(s: string): string {
+  const h = s.trim().toLowerCase();
+  if (!/^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(h)) throw new Error(`"${s}" is not a plain server name. Use a name such as git.example.com, without https://, a port or a path.`);
+  return h;
+}
+export function parseProvider(s: string): Provider {
+  const v = s.trim().toLowerCase();
+  if (v === "github" || v === "gitlab") return v;
+  throw new Error(`"${s}" is not a kind of server. Use github or gitlab.`);
+}
+
+export const HOST_USAGE = "Usage: roots host [<server> github|gitlab|-]   (- removes the saved kind)";
+/** `roots host` and `/host`: list, set or remove the saved kind of a server. Returns the text to show. */
+export function editHosts(prefs: { get<T>(k: string): T | undefined; set(k: string, v: unknown): void }, args: string[]): string {
+  const cur: HostMap = prefs.get<HostMap>("hostProviders") ?? {};
+  if (args.length === 0) {
+    const rows = Object.entries(cur).map(([h, p]) => `${h}  ${p}`);
+    return rows.length ? `Saved servers\n${rows.join("\n")}` : `No saved servers. github.com, gitlab.com and names containing github or gitlab need no setting.\n${HOST_USAGE}`;
+  }
+  if (args.length !== 2) throw new Error(HOST_USAGE);
+  const host = parseHostName(args[0]!);
+  const next = { ...cur };
+  if (args[1] === "-") { delete next[host]; prefs.set("hostProviders", next); return `Removed ${host}.`; }
+  next[host] = parseProvider(args[1]!);
+  prefs.set("hostProviders", next);
+  return `${host} is now a ${next[host] === "github" ? "GitHub (gh)" : "GitLab (glab)"} server. Sign in with: ${next[host] === "github" ? "gh" : "glab"} auth login --hostname ${host}`;
+}
+
+export function hostOf(url: string): string {
+  return /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)/i.exec(url.trim())?.[1]?.toLowerCase() ?? "";
+}
+
+/** A saved mapping wins (exact, case-insensitive host); otherwise hosts containing "gitlab" -> glab, "github" -> gh. */
+export function providerFromUrl(url: string, hosts: HostMap = {}): Provider | undefined {
+  const host = hostOf(url);
+  const saved = Object.entries(hosts).find(([k]) => k.toLowerCase() === host)?.[1];
+  if (saved === "github" || saved === "gitlab") return saved;
   if (host.includes("gitlab")) return "gitlab";
   if (host.includes("github")) return "github";
   return undefined;
@@ -71,20 +110,22 @@ function classify(items: any[]): PrInfo["checks"] {
   return c;
 }
 
-export function createHosting(run: Runner = defaultRunner) {
+export function createHosting(run: Runner = defaultRunner, hosts: () => HostMap | undefined = () => savedHosts()) {
   const ready = new Map<string, true>();
 
   async function provider(cwd: string): Promise<{ p: Provider; cmd: "gh" | "glab" }> {
     const r = await git(cwd, ["remote", "get-url", "origin"]);
     if (r.code !== 0) throw new Error("this repository has no 'origin' remote, so there is no GitHub or GitLab project to talk to");
-    const p = providerFromUrl(r.stdout);
-    if (!p) throw new Error(`cannot tell which host ${r.stdout.trim()} is; only GitHub (gh) and GitLab (glab) are supported`);
+    const host = hostOf(r.stdout);
+    const p = providerFromUrl(r.stdout, hosts());
+    if (!p) throw new Error(`cannot tell which kind of server ${host || r.stdout.trim()} is. If it is GitHub, run: roots host ${host || "<server>"} github. If it is GitLab, run: roots host ${host || "<server>"} gitlab`);
     const cmd = p === "github" ? "gh" : "glab";
-    if (!ready.has(cmd)) {
-      const a = await run(cmd, ["auth", "status"], { cwd });
+    const key = `${cmd} ${host}`;
+    if (!ready.has(key)) {
+      const a = await run(cmd, ["auth", "status", "--hostname", host], { cwd });
       if (a.code === 127) throw new Error(`${cmd} is not installed. Install it from ${INSTALL[cmd]}, then run: ${LOGIN[cmd]}`);
-      if (a.code !== 0) throw new Error(`${cmd} is not signed in. Run: ${LOGIN[cmd]}`);
-      ready.set(cmd, true);
+      if (a.code !== 0) throw new Error(`${cmd} is not signed in to ${host}. Run: ${LOGIN[cmd]} --hostname ${host}`);
+      ready.set(key, true);
     }
     return { p, cmd };
   }
@@ -177,7 +218,9 @@ export function createHosting(run: Runner = defaultRunner) {
     async prComments(cwd: string, n: number | string): Promise<PrComment[]> {
       const num = prNumber(n);
       const { p, cmd } = await provider(cwd);
-      const flat = async (path: string) => (await json(cwd, cmd, ["api", "--paginate", "--slurp", path]) as any[][]).flat();
+      const flat = async (path: string) => p === "github"
+        ? (await json(cwd, cmd, ["api", "--paginate", "--slurp", path]) as any[][]).flat()
+        : ndjson(await call(cwd, cmd, ["api", "--paginate", "--output", "ndjson", path]));
       let out: PrComment[];
       if (p === "github") {
         const [inline, convo, reviews] = await Promise.all([
@@ -201,11 +244,15 @@ export function createHosting(run: Runner = defaultRunner) {
       const id = prId(n);
       const { cmd } = await provider(cwd);
       if (cmd === "gh") await call(cwd, cmd, ["pr", "comment", id, "--body-file=-"], body);
-      else await call(cwd, cmd, ["mr", "note", id, `--message=${body}`]);
+      else await call(cwd, cmd, ["api", "--method", "POST", `projects/:id/merge_requests/${prNumber(n)}/notes`, "--raw-field", `body=${body}`]);
     },
 
-    /** Merge only if the PR head is still `expectedHeadSha` (also enforced server-side where supported). */
-    async mergePr(cwd: string, n: number | string, o: { method: "merge" | "squash" | "rebase"; expectedHeadSha: string }): Promise<void> {
+    /**
+     * Merge only if the PR head is still `expectedHeadSha` (also enforced server-side where supported).
+     * Returns false when the server accepted the merge but has not done it yet: GitLab waits for a running
+     * pipeline, GitHub can use a merge queue.
+     */
+    async mergePr(cwd: string, n: number | string, o: { method: "merge" | "squash" | "rebase"; expectedHeadSha: string }): Promise<boolean> {
       if (!/^[0-9a-f]{7,64}$/i.test(o.expectedHeadSha ?? "")) throw new Error("expectedHeadSha is required (the head commit you reviewed)");
       const id = prId(n);
       const pr = await self.getPr(cwd, id);
@@ -216,6 +263,7 @@ export function createHosting(run: Runner = defaultRunner) {
       const { cmd } = await provider(cwd);
       if (cmd === "gh") await call(cwd, cmd, ["pr", "merge", id, `--${o.method}`, `--match-head-commit=${pr.headSha}`]);
       else await call(cwd, cmd, ["mr", "merge", id, "--yes", `--sha=${pr.headSha}`, ...(o.method === "squash" ? ["--squash"] : o.method === "rebase" ? ["--rebase"] : [])]);
+      return (await self.getPr(cwd, id).catch(() => undefined))?.state === "merged";
     },
 
     async checkoutPr(cwd: string, n: number | string): Promise<void> {
@@ -241,11 +289,16 @@ export function createHosting(run: Runner = defaultRunner) {
         return { ...normIssue(p, j), body: j.body ?? "", comments: (j.comments ?? []).map((c: any) => ({ author: c.author?.login ?? "", body: c.body ?? "", ts: ts(c.createdAt) })) };
       }
       const j = await json(cwd, cmd, ["issue", "view", num, "--output", "json"]);
-      const notes = (await json(cwd, cmd, ["api", `projects/:id/issues/${num}/notes`]) as any[]).filter((c) => !c.system);
+      const notes = (ndjson(await call(cwd, cmd, ["api", "--paginate", "--output", "ndjson", `projects/:id/issues/${num}/notes`]))).filter((c) => !c.system);
       return { ...normIssue(p, j), body: j.description ?? "", comments: notes.map((c) => ({ author: c.author?.username ?? "", body: c.body ?? "", ts: ts(c.created_at) })).sort((a, b) => a.ts - b.ts) };
     },
   };
   return self;
+}
+
+/** One JSON value per line; a line may also hold a whole page (an array). */
+function ndjson(out: string): any[] {
+  try { return out.split("\n").filter((l) => l.trim()).flatMap((l) => JSON.parse(l)); } catch { throw new Error("glab returned something that is not JSON"); }
 }
 
 function normIssue(p: Provider, j: any): IssueRef {
