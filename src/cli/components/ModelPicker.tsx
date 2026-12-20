@@ -25,7 +25,7 @@ export function ModelPicker(p: {
   onCancel: () => void;
   isActive?: boolean;
 }) {
-  const models = p.agent?.models ?? [];
+  const models = (p.agent?.models ?? []).filter((m) => !m.description?.includes(BLOCKED_MODEL_NOTE));
   const items: PickerItem[] = [
     { id: DEFAULT_MODEL_ID, label: "default", tag: "agent's own default", current: !p.currentModelId },
     ...models.map((m) => ({

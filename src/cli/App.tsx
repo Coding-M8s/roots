@@ -259,7 +259,13 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         agents={state.agents}
         probe={(id) => ctl.probeAgent(id)}
         onCancel={close}
-        onRun={(id) => signInAgent(ctl, id, suspend)}
+        onRun={async (id) => {
+          const line = await signInAgent(ctl, id, suspend);
+          // Signed in: go straight to that agent's models. Choosing one switches to it.
+          const a = findAgent(ctl.getState(), id);
+          if (a?.auth?.ready && a.models.length) { say(line, "dim"); setOverlay({ kind: "model", agentId: id, switchAgent: id !== sess?.activeInstanceId }); }
+          return line;
+        }}
       />
     );
   } else if (overlay?.kind === "pick") {
