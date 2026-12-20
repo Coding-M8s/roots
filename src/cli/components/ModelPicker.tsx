@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { AgentView } from "../../core/controller.ts";
 import { BLOCKED_MODEL_NOTE } from "../../harnesses/opencode/index.ts";
+import { accountText } from "../format.ts";
 import { Picker, type PickerItem } from "./Picker.tsx";
 
 export const DEFAULT_MODEL_ID = "__default__";
@@ -76,7 +77,7 @@ export function agentMenuItems(agents: AgentView[], cur?: { agentId?: string | n
     if (isPending(a)) out.push({ id: `loading${SEP}${a.instanceId}`, label: `checking ${a.displayName}…`, disabled: true });
     else if (isReady(a)) {
       const here = a.instanceId === cur?.agentId;
-      out.push({ id: a.instanceId, label: a.displayName, current: here, tag: [here ? cur?.modelId : undefined].filter(Boolean).join(" · ") || undefined });
+      out.push({ id: a.instanceId, label: a.displayName, current: here, tag: [here ? cur?.modelId : undefined, accountText(a.auth)].filter(Boolean).join(" · ") || undefined });
     }
   }
   return out;

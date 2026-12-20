@@ -3,7 +3,7 @@ import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
-import { agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
+import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
 import type { DiffResult } from "../core/git.ts";
 import type { SessionPool } from "../core/pool.ts";
@@ -54,7 +54,7 @@ export const HELP_TEXT = [
 
 export function agentsText(state: ControllerState): string {
   return table(
-    ["", "ID", "NAME", "INSTALLED", "AUTH", "BILLING", "STATUS"],
+    ["", "ID", "NAME", "INSTALLED", "AUTH", "ACCOUNT", "BILLING", "STATUS"],
     state.agents.map((a) => {
       const st = agentStatus(a);
       return [
@@ -62,6 +62,7 @@ export function agentsText(state: ControllerState): string {
         a.instanceId, a.displayName,
         a.availability?.installed ? `yes${a.availability.version ? " " + a.availability.version : ""}` : "no",
         a.auth ? (a.auth.ready ? "ready" : "not ready") : "-",
+        accountText(a.auth) || "-",
         billingLabel(agentBilling(a)),
         st.text === "ready" ? "ok" : `${st.text}${st.reason ? `: ${st.reason}` : ""}`,
       ];
@@ -184,6 +185,7 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
         `agent     ${agentName(state, sess.activeInstanceId)}`,
         `model     ${sess.activeModelId ?? "default"}`,
         `billing   ${billingLabel(agentBilling(a))}`,
+        ...(accountText(a?.auth) ? [`account   ${accountText(a?.auth)}`] : []),
         `auth      ${a?.blockedReason ? `blocked: ${a.blockedReason}` : a?.auth ? `${a.auth.ready ? "ready" : "not ready"} (${a.auth.detail})` : "unknown"}`,
         `native sessions mapped: ${maps.length}${maps.length ? " (" + maps.map((m) => m.instanceId).join(", ") + ")" : ""}`,
       ].join("\n"), "dim");

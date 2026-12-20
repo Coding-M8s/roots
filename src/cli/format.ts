@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { basename } from "node:path";
 import type { AgentView, ControllerState } from "../core/controller.ts";
 import type { ExecutionMode } from "../core/types.ts";
@@ -14,6 +15,14 @@ export const billingLabel = (m: ExecutionMode | undefined) => `[${BILLING_LABEL[
 
 export function agentBilling(a: AgentView | undefined): ExecutionMode {
   return a?.auth?.mode ?? "unknown";
+}
+
+const tilde = (p: string) => { const h = homedir(); return p === h ? "~" : p.startsWith(h + "/") ? "~" + p.slice(h.length) : p; };
+
+/** Plain text for the account of an agent, or "" when it reports none. Screen only. */
+export function accountText(auth: { account?: { label?: string; folder?: string } } | undefined): string {
+  const c = auth?.account;
+  return [c?.label, c?.folder ? tilde(c.folder) : undefined].filter(Boolean).map((s) => printable(s!)).join(" · ");
 }
 
 export function findAgent(state: ControllerState, id: string | null | undefined): AgentView | undefined {

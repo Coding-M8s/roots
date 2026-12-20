@@ -11,7 +11,7 @@ import { exportMarkdown } from "./sessionCommands.ts";
 import { AUTH_METHODS, RISK_NOTICE, checkAuthAllowed, findAuthMethod } from "../core/compliance.ts";
 import type { AgentEvent, PermissionOption } from "../core/types.ts";
 import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
-import { agentBilling, agentStatus, billingLabel, cwdName, relTime, table } from "./format.ts";
+import { accountText, agentBilling, agentStatus, billingLabel, cwdName, relTime, table } from "./format.ts";
 import { createRuntime } from "./runtime.ts";
 import { SiwcAuth, fileSiwcLock } from "../core/siwc.ts";
 import pkg from "../../package.json";
@@ -90,11 +90,12 @@ export async function cmdAgents(a: ParsedArgs): Promise<number> {
     await rt.controller.refreshAgents({ probe: "all" }); // explicit request: probe auth for every allowed agent
     const st = rt.controller.getState();
     out(table(
-      ["ID", "NAME", "INSTALLED", "AUTH", "BILLING", "BLOCKED", "NOTE"],
+      ["ID", "NAME", "INSTALLED", "AUTH", "ACCOUNT", "BILLING", "BLOCKED", "NOTE"],
       st.agents.map((v) => [
         v.instanceId, v.displayName,
         v.availability?.installed ? `yes${v.availability.version ? " " + v.availability.version : ""}` : v.error ? "error" : "no",
         v.auth ? (v.auth.ready ? "ready" : "not ready") : "-",
+        accountText(v.auth) || "-",
         billingLabel(agentBilling(v)).slice(1, -1),
         v.allowed ? "-" : (v.blockedReason ?? "blocked"),
         v.error ?? (v.auth && !v.auth.ready ? v.auth.detail : "-"),

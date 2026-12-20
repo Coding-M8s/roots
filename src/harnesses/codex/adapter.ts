@@ -523,7 +523,7 @@ export class CodexAdapter implements AgentAdapter {
         const peer = await this.ensureServer();
         const acct = await this.readAccount(peer);
         return acct?.type === "chatgpt"
-          ? { ready: true, methodId: method.id, mode, detail: "Signed in with ChatGPT (via Codex CLI login)" }
+          ? { ready: true, methodId: method.id, mode, detail: "Signed in with ChatGPT (via Codex CLI login)", account: this.accountOf(acct) }
           : { ready: false, methodId: method.id, mode, detail: "Not signed in. Run `codex login` in your terminal." };
       } catch (e) {
         return { ready: false, methodId: method.id, mode, detail: `Codex check failed: ${errMsg(e)}` };
@@ -628,7 +628,7 @@ export class CodexAdapter implements AgentAdapter {
 
   /** Write a FILTERED COPY of the user's config.toml (mcp_servers + harmless keys) into the Roots home. */
   private async writeFilteredConfig(home: string): Promise<void> {
-    const src = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml");
+    const src = join(this.o.instance.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml");
     const dst = join(home, "config.toml");
     await rm(dst, { force: true }); // also removes any older symlink to the user's real config
     try {
@@ -637,7 +637,15 @@ export class CodexAdapter implements AgentAdapter {
     } catch {}
   }
 
-  private async readAccount(peer: JsonRpcPeer): Promise<{ type: string } | null> {
+  /** Plan and email from `account/read`, plus the codexHome setting. Screen only. */
+  private accountOf(acct: { email?: string | null; planType?: string | null }): { label?: string; folder?: string } | undefined {
+    const plan = acct.planType ? `${acct.planType[0]!.toUpperCase()}${acct.planType.slice(1)} plan` : undefined;
+    const label = [plan, acct.email || undefined].filter(Boolean).join(" · ");
+    const folder = this.o.instance.codexHome;
+    return label || folder ? { ...(label ? { label } : {}), ...(folder ? { folder } : {}) } : undefined;
+  }
+
+  private async readAccount(peer: JsonRpcPeer): Promise<{ type: string; email?: string | null; planType?: string | null } | null> {
     const res = await peer.request("account/read", { refreshToken: false });
     return res?.account ?? null;
   }

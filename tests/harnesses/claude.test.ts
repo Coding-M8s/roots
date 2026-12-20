@@ -317,6 +317,16 @@ describe("claude adapter", () => {
       expect(await unk.getAuthStatus()).toMatchObject({ ready: true, detail: "login not verified" });
     });
 
+    test("account comes from `claude auth status --json`; a failing command gives none", async () => {
+      const shape = { loggedIn: true, authMethod: "claude.ai", email: "person@example.com", subscriptionType: "max", configDirectory: "/cfg/a" };
+      const ok = loginAdapter((() => {}) as any, login, async () => ({ code: 0, stdout: JSON.stringify(shape), stderr: "", timedOut: false }));
+      expect((await ok.getAuthStatus()).account).toEqual({ label: "Max plan · person@example.com", folder: "/cfg/a" });
+      const bad = loginAdapter((() => {}) as any, login, async () => { throw new Error("boom"); });
+      const st = await bad.getAuthStatus();
+      expect(st.account).toBeUndefined();
+      expect(st.ready).toBe(true);
+    });
+
     test("parseAuthStatus", () => {
       expect(parseAuthStatus('{"loggedIn":false}')).toEqual({ loggedIn: false, method: undefined });
       expect(parseAuthStatus("nope")).toBeUndefined();
