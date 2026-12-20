@@ -382,3 +382,7 @@ bun run scripts/smoke-adapter.ts cursor "Reply with: pong"   # send a real promp
 To add a different ACP agent, run `roots agents add <id> --command <program> --args <arguments>`. Then opt in to its login method.
 
 The approved artwork is [not here yet](assets/branding/README.md), so the start screen shows a temporary logo.
+
+## License
+
+You can use, change and share Roots for free. You cannot sell it, or sell a service that is mostly Roots. The license is MIT with the Commons Clause: read [LICENSE](LICENSE).
