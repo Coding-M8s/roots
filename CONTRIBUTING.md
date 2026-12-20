@@ -45,7 +45,7 @@ A simulated agent cannot find each problem. Before a release, send real prompts 
 | Workflow | When | What |
 |---|---|---|
 | CI | Each pull request, and `main` | Types, tests and build on Linux. Required. |
-| Platforms | Each Monday, or by hand | The same tests on macOS and Windows. Not required. |
+| Platforms | Each Monday, or by hand | The same tests on macOS. By hand also on Windows. Not required. |
 | Release | A tag such as `v0.2.0` | Builds the program and makes a draft release |
 | Unblock issues | An issue closes | Removes `blocked` from issues that can start |
 

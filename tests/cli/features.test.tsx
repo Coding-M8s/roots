@@ -42,7 +42,8 @@ async function app(opts: Parameters<typeof makeApp>[0] = {}, cwd = "/tmp/proj") 
   await waitFor(() => !!r.lastFrame()?.includes("Roots"), 3000);
   const type = async (s: string) => { r.stdin.write(s); await tick(); };
   const enter = async (s: string) => { await type(s); await type(KEY.enter); };
-  const shows = (s: string) => waitFor(() => !!r.lastFrame()?.includes(s), 4000).catch(() => { throw new Error(`not shown: ${s}\n${r.lastFrame()}`); });
+  // The tick lets a view that just appeared start to listen for keys.
+  const shows = (s: string) => waitFor(() => !!r.lastFrame()?.includes(s), 4000).then(() => tick(), () => { throw new Error(`not shown: ${s}\n${r.lastFrame()}`); });
   return { ...t, pool, r, type, enter, shows };
 }
 

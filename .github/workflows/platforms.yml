@@ -1,4 +1,5 @@
-# macOS and Windows, once a week and by hand. Not a required check, so it never blocks a pull request.
+# macOS once a week, macOS and Windows by hand. Not a required check, so it never blocks a pull request.
+# Windows joins the weekly run when issue 19 is done. Until then it would fail each week and people would ignore it.
 name: Platforms
 
 on:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-15","windows-2025"]' || '["macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
