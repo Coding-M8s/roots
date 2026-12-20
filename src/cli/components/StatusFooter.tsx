@@ -1,5 +1,6 @@
 import React from "react";
 import { Text, useWindowSize } from "ink";
+import { theme } from "../theme.ts";
 import type { AccessLevel, ExecutionMode } from "../../core/types.ts";
 import { compactNumber } from "../../core/usage.ts";
 import { billingLabel, truncate } from "../format.ts";
@@ -31,5 +32,5 @@ export function StatusFooter(p: FooterProps) {
   const tail = p.hint ?? (p.busy ? "esc to interrupt" : "");
   const room = Math.max(10, columns - (tail ? tail.length + 3 : 0) - 1);
   const line = truncate(parts.join(" · "), room);
-  return <Text dimColor={p.access !== "full"} color={p.access === "full" ? "yellow" : undefined} wrap="truncate-end">{line}{tail ? ` · ${tail}` : ""}</Text>;
+  return <Text dimColor={p.access !== "full"} color={p.access === "full" ? theme().warn : undefined} wrap="truncate-end">{line}{tail ? ` · ${tail}` : ""}</Text>;
 }

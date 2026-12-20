@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import type { DiffResult } from "../../core/git.ts";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { printable } from "../format.ts";
 
 export interface ReviewComment { file: string; line?: number; text: string; code: string }
@@ -39,7 +39,7 @@ export function diffRows(patch: string): Row[] {
   return rows;
 }
 
-const COLOR = { file: COLORS.accent, hunk: "cyan", add: "green", del: "red", ctx: undefined } as const;
+const rowColor = (k: Row["kind"]) => { const t = theme(); return k === "file" ? t.accent : k === "hunk" ? t.hunk : k === "add" ? t.add : k === "del" ? t.del : undefined; };
 
 /** Scrollable diff. `c` adds a comment on the current line; closing hands all comments back for the next message. */
 export function DiffView({ title, diff, onClose, isActive = true }: { title: string; diff: DiffResult; onClose: (comments: ReviewComment[]) => void; isActive?: boolean }) {
@@ -79,18 +79,18 @@ export function DiffView({ title, diff, onClose, isActive = true }: { title: str
   const dels = diff.files.reduce((n, f) => n + f.deletions, 0);
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text bold color={COLORS.accent}>{title} <Text dimColor>{diff.files.length} file{diff.files.length === 1 ? "" : "s"}</Text> <Text color="green">+{adds}</Text> <Text color="red">-{dels}</Text></Text>
+      <Text bold color={theme().accent}>{title} <Text dimColor>{diff.files.length} file{diff.files.length === 1 ? "" : "s"}</Text> <Text color={theme().add}>+{adds}</Text> <Text color={theme().error}>-{dels}</Text></Text>
       {rows.slice(start, start + page).map((r, k) => {
         const i = start + k;
         return (
-          <Text key={i} wrap="truncate-end" color={COLOR[r.kind]} bold={r.kind === "file"} inverse={i === at} dimColor={r.kind === "ctx"}>
+          <Text key={i} wrap="truncate-end" color={rowColor(r.kind)} bold={r.kind === "file"} inverse={i === at} dimColor={r.kind === "ctx"}>
             {r.text || " "}{comments.some((c) => c.file === r.file && c.line === r.line && c.code === r.text) ? "  ◆" : ""}
           </Text>
         );
       })}
-      {diff.truncated && <Text color="yellow">The diff is too large to show in full.</Text>}
+      {diff.truncated && <Text color={theme().warn}>The diff is too large to show in full.</Text>}
       {draft !== undefined
-        ? <Text color="cyan">Comment: {draft}<Text inverse> </Text></Text>
+        ? <Text color={theme().select}>Comment: {draft}<Text inverse> </Text></Text>
         : <Text dimColor>↑/↓ line · space page · n/p file · c comment · q close{comments.length ? ` and add ${comments.length} comment${comments.length > 1 ? "s" : ""} to your message` : ""}</Text>}
     </Box>
   );

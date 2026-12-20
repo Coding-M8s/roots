@@ -61,6 +61,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "mcp", description: "MCP servers shared with every agent" },
   { name: "status", description: "Session, agent, model, billing and auth" },
   { name: "auth", args: "[agent]", description: "Auth methods, compliance and billing mode" },
+  { name: "theme", args: "[dark|light|none]", description: "Colors: dark, light, or none (also set by NO_COLOR)" },
+  { name: "host", args: "[<server> github|gitlab|-]", description: "Say which kind a self-hosted Git server is" },
   { name: "config", description: "Data dir, database and agent instances" },
   { name: "permissions", description: "How permissions are handled" },
   { name: "clear", description: "Clear the screen (keeps the session)" },

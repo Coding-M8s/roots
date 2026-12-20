@@ -13,6 +13,8 @@ import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
 import { Automation } from "./automation.ts";
 import { EXIT, err, out, readSecretValue, withRuntime } from "./commands.ts";
 import { table } from "./format.ts";
+import { editHosts } from "../core/hosting.ts";
+import { THEME_NAMES, noColor, parseTheme } from "./theme.ts";
 import { createRuntime } from "./runtime.ts";
 import { limitsText, schedulesText, usageText } from "./sessionCommands.ts";
 import { serveTasks } from "./tasks.ts";
@@ -97,6 +99,23 @@ export async function cmdTasks(a: ParsedArgs): Promise<number> {
     const on = prefs.get<boolean>("tasks") === true;
     out(`Tasks between agents: ${on ? "on" : "off"}.`);
     if (on) out("An agent can now give work to your other agents. That work uses their plans or API credit. A task gets the access level of the session that started it; with level ask it can only read.");
+    return EXIT.ok;
+  });
+}
+
+export async function cmdHost(a: ParsedArgs): Promise<number> {
+  return withRuntime(async (rt) => {
+    try { out(editHosts(rt.controller.config.preferences, a.positionals.slice(1))); } catch (e) { return fail(e); }
+    return EXIT.ok;
+  });
+}
+
+export async function cmdTheme(a: ParsedArgs): Promise<number> {
+  const sub = a.positionals[1];
+  return withRuntime(async (rt) => {
+    const prefs = rt.controller.config.preferences;
+    try { if (sub) prefs.set("theme", parseTheme(sub)); } catch (e) { return fail(e); }
+    out(`Theme: ${prefs.get<string>("theme") ?? "dark"}${noColor() ? " (NO_COLOR is set, so there are no colors)" : ""}. Choose: ${THEME_NAMES.join(", ")}.`);
     return EXIT.ok;
   });
 }

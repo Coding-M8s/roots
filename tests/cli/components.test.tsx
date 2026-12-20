@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { dirname } from "node:path";
 import React from "react";
 import { render } from "ink-testing-library";
 import { App } from "../../src/cli/App.tsx";
@@ -9,6 +10,13 @@ import { PromptComposer } from "../../src/cli/components/PromptComposer.tsx";
 import { SlashCommandMenu } from "../../src/cli/components/SlashCommandMenu.tsx";
 import { Transcript } from "../../src/cli/components/Transcript.tsx";
 import { WelcomeScreen } from "../../src/cli/components/WelcomeScreen.tsx";
+import { DiffView } from "../../src/cli/components/DiffView.tsx";
+import { QuestionPrompt } from "../../src/cli/components/QuestionPrompt.tsx";
+import { ConfirmPrompt } from "../../src/cli/components/ConfirmPrompt.tsx";
+import { ErrorNotice } from "../../src/cli/components/ErrorNotice.tsx";
+import { StatusFooter } from "../../src/cli/components/StatusFooter.tsx";
+import { patchFiles } from "../../src/cli/sessionCommands.ts";
+import { THEME_NAMES, parseTheme, recolor, setTheme, theme, themeName } from "../../src/cli/theme.ts";
 import { filterCommands } from "../../src/cli/slash.ts";
 import type { Item } from "../../src/cli/transcript.ts";
 import type { AgentView, PermissionRequest } from "../../src/core/controller.ts";
@@ -308,5 +316,112 @@ describe("App streaming", () => {
     r.stdin.write(KEY.enter);
     await waitFor(() => !!r.lastFrame()?.includes("data dir"), 3000);
     expect(r.lastFrame()).toContain("/tmp/d/x.db");
+  });
+});
+
+// ---- themes ---------------------------------------------------------------
+// The test renderer has colors off. Ink draws with its own chalk, so switch that one to truecolor here.
+const inkChalk = (await import(Bun.resolveSync("chalk", dirname(Bun.resolveSync("ink", import.meta.dir))))).default as { level: number };
+const SGR = /\x1b\[([0-9;]*)m/g;
+/** True when the text sets a foreground or background color (not bold, dim, italic, underline or inverse). */
+function colorCodes(s: string): string[] {
+  const found: string[] = [];
+  for (const m of s.matchAll(SGR)) {
+    const p = m[1]!.split(";");
+    for (let i = 0; i < p.length; i++) {
+      const n = Number(p[i] || 0);
+      if (n === 38 || n === 48) { found.push(p.slice(i, p[i + 1] === "5" ? i + 3 : i + 5).join(";")); i += p[i + 1] === "5" ? 2 : 4; }
+      else if ((n >= 30 && n <= 37) || (n >= 40 && n <= 47) || (n >= 90 && n <= 97) || (n >= 100 && n <= 107)) found.push(String(n));
+    }
+  }
+  return found;
+}
+
+describe("themes", () => {
+  const patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n";
+  const permission = { type: "permission.requested", requestId: "r1", title: "Run it", detail: "cwd: /x", rootsSessionId: "s", instanceId: "i", ts: 0, options: [{ id: "a", label: "Allow once", decision: "allow_once" }, { id: "d", label: "Deny", decision: "deny" }] } as PermissionRequest;
+  const items: Item[] = [
+    { id: "a1", kind: "assistant", text: "**bold** and `code`\n\n```ts\nconst x = 1;\n```", status: "complete" },
+    { id: "n1", kind: "notice", text: "it broke", tone: "error" },
+  ];
+  /** Every screen that names a color, as one string. */
+  const screens = () => [
+    mount(<Transcript items={items} epoch={1} />).lastFrame(),
+    mount(<DiffView title="T" diff={{ files: patchFiles(patch), patch, truncated: true }} onClose={() => {}} />).lastFrame(),
+    mount(<PermissionPrompt request={permission} onRespond={() => {}} onCancel={() => {}} />).lastFrame(),
+    mount(<QuestionPrompt request={{ requestId: "q", title: "Pick", questions: [{ question: "Which?", options: [{ label: "A" }, { label: "B" }] }] } as any} onAnswer={() => {}} />).lastFrame(),
+    mount(<ConfirmPrompt message="Sure?" onAnswer={() => {}} />).lastFrame(),
+    mount(<ErrorNotice message="bad" />).lastFrame(),
+    mount(<StatusFooter agent="a" model="m" billing="api_key" cwd="/p" title="t" busy={false} access="full" />).lastFrame(),
+  ].join("\n");
+  const prev = { level: inkChalk.level, noColor: process.env.NO_COLOR };
+  const reset = () => { inkChalk.level = prev.level; setTheme("dark"); if (prev.noColor === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = prev.noColor; };
+  afterEach(reset);
+  const use = (name: string) => { inkChalk.level = 3; delete process.env.NO_COLOR; setTheme(name); };
+
+  test("dark is the default and has colors (so the other checks can fail)", () => {
+    use("dark");
+    expect(themeName()).toBe("dark");
+    expect(theme().leaf).toBe("#4E9F3D");
+    expect(colorCodes(screens()).length).toBeGreaterThan(5);
+  });
+  test("none puts no color codes on the message list, diff and prompts", () => {
+    use("none");
+    const all = screens();
+    expect(colorCodes(all)).toEqual([]);
+    // Bold, dim and inverse stay, so the selected row and errors can still be seen.
+    expect(all).toContain("\x1b[7m");
+    expect(all).toContain("\x1b[2m");
+    expect(all).toContain("\x1b[1m");
+    expect(all).toContain("✗ bad");
+  });
+  test("light uses no yellow", () => {
+    use("light");
+    const codes = colorCodes(screens());
+    expect(codes.length).toBeGreaterThan(5);
+    for (const c of codes) {
+      expect(["33", "93"]).not.toContain(c);
+      const [k, a, r, g, b] = c.split(";").map(Number);
+      if (k === 38 && a === 2) expect(r! > 150 && g! > 150 && b! < 120).toBe(false);
+      if (k === 38 && a === 5) expect([3, 11, 58, 94, 100, 101, 136, 142, 148, 178, 184, 185, 190, 220, 226, 227, 228]).not.toContain(r);
+    }
+    for (const v of Object.values(theme())) expect(["yellow", "white", "cyan"]).not.toContain(v);
+  });
+  test("NO_COLOR with a value wins over the saved theme; empty does not", () => {
+    use("dark");
+    process.env.NO_COLOR = "1";
+    expect(themeName()).toBe("none");
+    expect(colorCodes(screens())).toEqual([]);
+    process.env.NO_COLOR = "";
+    expect(themeName()).toBe("dark");
+  });
+  test("markdown colors follow the theme", () => {
+    const text = "\x1b[1m\x1b[33mhead\x1b[39m\x1b[22m \x1b[38;2;230;219;116mstr\x1b[39m";
+    expect(recolor(text, "dark")).toBe(text);
+    expect(recolor(text, "none")).toBe("\x1b[1mhead\x1b[22m str");
+    expect(colorCodes(recolor("\x1b[33mx\x1b[39m \x1b[93my\x1b[39m", "light"))).not.toContain("33");
+    expect(colorCodes(recolor("\x1b[93my\x1b[39m", "light"))).toEqual(["38;5;130"]);
+  });
+  test("unknown theme names give a clear error", async () => {
+    expect(THEME_NAMES).toEqual(["dark", "light", "none"]);
+    expect(parseTheme("Light")).toBe("light");
+    expect(() => parseTheme("pink")).toThrow('Unknown theme "pink". Use dark, light, none.');
+    const t = makeApp();
+    await t.ctl.init();
+    await t.ctl.newSession("/tmp/proj");
+    await t.ctl.switchAgent("mock-a");
+    const r = mount(<App controller={t.ctl} cwd="/tmp/proj" dataDir="/tmp/d" dbPath="/tmp/d/x.db" />);
+    await waitFor(() => !!r.lastFrame()?.includes("Roots"), 3000);
+    r.stdin.write("/theme pink");
+    await tick();
+    r.stdin.write(KEY.enter);
+    await waitFor(() => !!r.lastFrame()?.includes('Unknown theme "pink"'), 3000);
+    expect(t.ctl.config.preferences.get("theme")).toBeUndefined();
+    r.stdin.write("/theme light");
+    await tick();
+    r.stdin.write(KEY.enter);
+    await waitFor(() => !!r.lastFrame()?.includes("Theme: light"), 3000);
+    expect(t.ctl.config.preferences.get("theme")).toBe("light");
+    expect(themeName()).toBe("light");
   });
 });

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 
 export interface PickerItem {
   id: string;
@@ -50,7 +50,7 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
   const cur = items[idx];
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text bold color={COLORS.accent}>{title}</Text>
+      <Text bold color={theme().accent}>{title}</Text>
       {subtitle && <Text dimColor>{subtitle}</Text>}
       {start > 0 && <Text dimColor>  ↑ more</Text>}
       {shown.map((it, k) => {
@@ -58,7 +58,7 @@ export function Picker({ title, subtitle, items, onSelect, onCancel, isActive = 
         const sel = i === idx;
         return (
           <Box key={it.id} flexDirection="column">
-            <Text dimColor={it.disabled} color={sel && !it.disabled ? COLORS.leaf : undefined}>
+            <Text dimColor={it.disabled} color={sel && !it.disabled ? theme().leaf : undefined}>
               {sel ? "❯ " : "  "}{it.label}{it.current ? " (current)" : ""}
               {it.tag ? <Text dimColor> {it.tag}</Text> : null}
             </Text>

@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Text, useInput } from "ink";
+import { theme } from "../theme.ts";
 
 /** Explicit yes/no. Anything but "y" declines. */
 export function ConfirmPrompt({ message, onAnswer, isActive = true }: { message: string; onAnswer: (yes: boolean) => void; isActive?: boolean }) {
@@ -9,7 +10,7 @@ export function ConfirmPrompt({ message, onAnswer, isActive = true }: { message:
   }, { isActive });
   return (
     <Box flexDirection="column" marginTop={1}>
-      <Text color="yellow">{message}</Text>
+      <Text color={theme().warn}>{message}</Text>
       <Text dimColor>y to confirm · n/esc to cancel</Text>
     </Box>
   );

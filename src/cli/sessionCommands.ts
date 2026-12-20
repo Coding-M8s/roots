@@ -245,7 +245,7 @@ async function pr(ctx: SlashCtx, arg: string) {
       const p = await hosting.getPr(cwd, n);
       ctx.open({
         kind: "confirm", message: `Merge pull request #${n} "${printable(p.title)}" (${method})?\nChecks: ${p.checks.passed} passed, ${p.checks.failed} failed, ${p.checks.pending} running. Review: ${p.reviewDecision ?? "none"}.`,
-        onYes: async () => { await hosting.mergePr(cwd, n, { method, expectedHeadSha: p.headSha }); new WatchStore(ctl.config.preferences).remove(s.id); ctx.say(`Merged #${n}. /done marks this session as done.`); },
+        onYes: async () => { if (!await hosting.mergePr(cwd, n, { method, expectedHeadSha: p.headSha })) return ctx.say(`The server accepted the merge of #${n}, but it is not merged yet. It can be waiting for checks. See /pr view ${n}.`); new WatchStore(ctl.config.preferences).remove(s.id); ctx.say(`Merged #${n}. /done marks this session as done.`); },
       });
       return;
     }

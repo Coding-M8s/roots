@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import type { QuestionRequest } from "../../core/controller.ts";
 import type { QuestionAnswers } from "../../core/types.ts";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 
 /** The agent's questions, one at a time. Enter confirms, Space ticks in a multi-choice list, Esc dismisses all of them. */
 export function QuestionPrompt({ request, onAnswer, isActive = true }: {
@@ -46,21 +46,21 @@ export function QuestionPrompt({ request, onAnswer, isActive = true }: {
   usePaste((t) => { if (typing) setText((x) => x + t.replace(/[\r\n]+/g, " ")); }, { isActive });
 
   return (
-    <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={COLORS.accent} paddingX={1}>
-      <Text bold color={COLORS.accent}>{request.title ?? "The agent asks"}{request.questions.length > 1 ? ` (${n + 1}/${request.questions.length})` : ""}</Text>
+    <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={theme().accent} paddingX={1}>
+      <Text bold color={theme().accent}>{request.title ?? "The agent asks"}{request.questions.length > 1 ? ` (${n + 1}/${request.questions.length})` : ""}</Text>
       <Text>{q.header ? `${q.header}: ` : ""}{q.text}</Text>
       <Box flexDirection="column" marginTop={1}>
         {q.options.map((o, i) => (
           <Box key={o.label} flexDirection="column">
-            <Text color={i === idx ? "cyan" : undefined}>{i === idx ? "❯ " : "  "}{q.multiSelect ? (ticked.includes(o.label) ? "[x] " : "[ ] ") : `${i + 1}. `}{o.label}</Text>
+            <Text bold={i === idx} color={i === idx ? theme().select : undefined}>{i === idx ? "❯ " : "  "}{q.multiSelect ? (ticked.includes(o.label) ? "[x] " : "[ ] ") : `${i + 1}. `}{o.label}</Text>
             {o.description ? <Text dimColor>     {o.description}</Text> : null}
           </Box>
         ))}
         {canType && (
-          <Text color={typing ? "cyan" : undefined}>{typing ? "❯ " : "  "}{q.options.length ? "Other: " : ""}{q.secret ? "•".repeat(text.length) : text}{typing ? <Text inverse> </Text> : null}</Text>
+          <Text color={typing ? theme().select : undefined}>{typing ? "❯ " : "  "}{q.options.length ? "Other: " : ""}{q.secret ? "•".repeat(text.length) : text}{typing ? <Text inverse> </Text> : null}</Text>
         )}
       </Box>
-      {warn ? <Text color="yellow">{warn}</Text> : null}
+      {warn ? <Text color={theme().warn}>{warn}</Text> : null}
       <Text dimColor>↑/↓ select{q.multiSelect ? " · space tick" : ""} · enter confirm · esc dismiss</Text>
     </Box>
   );

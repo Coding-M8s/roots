@@ -52,7 +52,7 @@ export class TranscriptStore {
     const sess = state.session!;
     const agent = findAgent(state, sess.activeInstanceId);
     const auth = agent?.blockedReason ? `blocked: ${agent.blockedReason}` : agent?.auth
-      ? `${agent.auth.ready ? "ready" : "not ready"} · ${agent.auth.detail}` : agent?.error ? `error: ${agent.error}` : "auth unknown";
+      ? `${agent.auth.ready ? "ready" : "not ready"} · ${agent.auth.detail}` : agent?.error ? `error: ${agent.error}` : ""; // not checked yet: the line is left out
     this.push({
       kind: "banner",
       info: {

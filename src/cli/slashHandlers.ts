@@ -2,12 +2,14 @@
 import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
+import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
 import { agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
 import type { DiffResult } from "../core/git.ts";
 import type { SessionPool } from "../core/pool.ts";
 import type { Attachment } from "../core/types.ts";
 import type { PickerItem } from "./components/Picker.tsx";
+import { editHosts } from "../core/hosting.ts";
 import { openPicker, runSessionCommand } from "./sessionCommands.ts";
 
 export type Overlay =
@@ -192,6 +194,18 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       if (!ctl.config.getInstance(id)) return ctx.say(`Unknown agent "${id}".`, "error");
       ctx.say(authText(ctl, id), "dim");
       return ctx.open({ kind: "auth", instanceId: id });
+    }
+    case "theme": {
+      const cur = ctl.config.preferences.get<string>("theme");
+      if (!p.arg) return ctx.say(`Theme: ${themeName()}${noColor() ? " (NO_COLOR is set)" : ""}. Choose: ${THEME_NAMES.join(", ")}. /theme <name> saves it.`, "dim");
+      const name = parseTheme(p.arg);
+      ctl.config.preferences.set("theme", name);
+      setTheme(name);
+      return ctx.say(`Theme: ${name}${noColor() ? ". NO_COLOR is set, so there are no colors." : name === cur ? "" : ". Text already on screen keeps its colors."}`, "dim");
+    }
+    case "host": {
+      try { return ctx.say(editHosts(ctl.config.preferences, p.arg ? p.arg.split(/\s+/) : []), "dim"); }
+      catch (e) { return ctx.say(e instanceof Error ? e.message : String(e), "error"); }
     }
     case "config": {
       const inst = ctl.config.listInstances().map((i) => [i.id, i.driverId, i.authMethodId ?? "-", (i.optedInAuthMethods ?? []).join(",") || "-", i.enabled === false ? "disabled" : "enabled"]);

@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { filterCommands, type SlashCommand } from "../slash.ts";
 
 /** Filtered command list rendered under the composer. */
@@ -14,7 +14,7 @@ export function SlashCommandMenu({ query, selected, commands }: { query: string;
       {list.slice(start, start + 7).map((c, k) => {
         const i = start + k;
         return (
-          <Text key={c.name} color={i === selected ? COLORS.leaf : undefined} dimColor={i !== selected}>
+          <Text key={c.name} color={i === selected ? theme().leaf : undefined} dimColor={i !== selected}>
             {i === selected ? "❯ " : "  "}{`/${c.name}${c.args ? ` ${c.args}` : ""}`.padEnd(pad + 1)}<Text dimColor>{c.description}</Text>
           </Text>
         );

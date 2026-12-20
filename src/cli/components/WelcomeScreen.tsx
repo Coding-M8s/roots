@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text, useWindowSize } from "ink";
-import { COLORS, FALLBACK_ART } from "../branding.ts";
+import { FALLBACK_ART } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { billingLabel, cwdName } from "../format.ts";
 import type { BannerInfo } from "../transcript.ts";
 import pkg from "../../../package.json";
@@ -10,8 +11,8 @@ export function RootsBranding({ art = true }: { art?: boolean }) {
   return (
     <Box flexDirection="column" marginRight={2} flexShrink={0}>
       {art
-        ? FALLBACK_ART.map((l, i) => <Text key={i} color={l.color}>{l.text}</Text>)
-        : <Text color={COLORS.leaf} bold>Roots</Text>}
+        ? FALLBACK_ART.map((l, i) => <Text key={i} color={theme()[l.color]}>{l.text}</Text>)
+        : <Text color={theme().leaf} bold>Roots</Text>}
     </Box>
   );
 }
@@ -22,7 +23,7 @@ export function WelcomeScreen({ info }: { info: BannerInfo }) {
   if (info.compact) {
     return (
       <Box>
-        <Text color={COLORS.leaf} bold>Roots</Text>
+        <Text color={theme().leaf} bold>Roots</Text>
         <Text dimColor> · {info.agent} · {info.model} · {cwdName(info.cwd)} · /help for commands</Text>
       </Box>
     );
@@ -32,16 +33,16 @@ export function WelcomeScreen({ info }: { info: BannerInfo }) {
       {wide && <RootsBranding />}
       <Box flexDirection="column" flexGrow={1} flexShrink={1} flexBasis={0}>
         <Text>
-          <Text color={COLORS.leaf} bold>Roots</Text>
+          <Text color={theme().leaf} bold>Roots</Text>
           <Text dimColor> v{pkg.version}{info.resumed ? " · resumed session" : ""}</Text>
         </Text>
-        <Text color={COLORS.accent} wrap="truncate-middle">{info.cwd}</Text>
+        <Text color={theme().accent} wrap="truncate-middle">{info.cwd}</Text>
         <Text>
           <Text>{info.agent}</Text>
           <Text dimColor> · model </Text>
           <Text>{info.model}</Text>
         </Text>
-        <Text dimColor wrap="truncate-end">{billingLabel(info.billing)} {info.auth}</Text>
+        {info.auth ? <Text dimColor wrap="truncate-end">{billingLabel(info.billing)} {info.auth}</Text> : null}
         <Text dimColor>/help for commands · /agent to switch</Text>
       </Box>
     </Box>

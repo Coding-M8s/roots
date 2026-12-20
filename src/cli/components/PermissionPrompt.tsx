@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
+import { theme } from "../theme.ts";
 import type { PermissionRequest } from "../../core/controller.ts";
 import type { PermissionOption } from "../../core/types.ts";
 
@@ -30,13 +31,13 @@ export function PermissionPrompt({ request, onRespond, onCancel, isActive = true
     }
   }, { isActive });
   return (
-    <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor="yellow" paddingX={1}>
-      <Text color="yellow" bold>Permission requested</Text>
+    <Box flexDirection="column" marginTop={1} borderStyle="round" borderColor={theme().warn} paddingX={1}>
+      <Text color={theme().warn} bold>Permission requested</Text>
       <Text>{request.title}</Text>
       {request.detail ? <Text dimColor>{request.detail.split("\n").slice(0, 8).join("\n")}</Text> : null}
       <Box flexDirection="column" marginTop={1}>
         {opts.map((o, i) => (
-          <Text key={o.id} color={i === idx ? "cyan" : undefined}>{i === idx ? "❯ " : "  "}{i + 1}. {o.label}</Text>
+          <Text key={o.id} bold={i === idx} color={i === idx ? theme().select : undefined}>{i === idx ? "❯ " : "  "}{i + 1}. {o.label}</Text>
         ))}
       </Box>
       <Text dimColor>↑/↓ select · enter confirm · esc deny{queued > 0 ? ` · ${queued} more waiting` : ""}</Text>

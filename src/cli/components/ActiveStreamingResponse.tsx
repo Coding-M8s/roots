@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text, useWindowSize } from "ink";
 import type { ActiveTurn } from "../../core/controller.ts";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { useSpinner } from "../hooks.ts";
 import { lightMarkdown } from "../markdown.ts";
 import { ToolActivity } from "./ToolActivity.tsx";
@@ -32,7 +32,7 @@ export function ActiveStreamingResponse({ turn, reasoning }: { turn: ActiveTurn;
     <Box flexDirection="column" marginTop={1}>
       {t.text.trim() ? (
         <Box>
-          <Text color={COLORS.leaf}>{"⏺ "}</Text>
+          <Text color={theme().leaf}>{"⏺ "}</Text>
           <Box flexDirection="column" flexShrink={1}>
             {t.cut && <Text dimColor>…</Text>}
             <Text>{t.text}</Text>

@@ -11,13 +11,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const COLORS = {
-  leaf: "#4E9F3D",
-  deep: "#1E5128",
-  accent: "#A7C957",
-  bark: "#8B5E3C",
-} as const;
-
 export const STARTUP_PNG = join(import.meta.dir, "..", "..", "assets", "branding", "roots-startup.png");
 
 export type ImageProtocol = "kitty" | "iterm" | undefined;
@@ -73,11 +66,11 @@ export function printStartupImage(out: NodeJS.WriteStream = process.stdout, env:
 }
 
 /** Compact fallback: a small tree above a more prominent exposed root system. 6 lines, 13 columns. */
-export const FALLBACK_ART: { text: string; color: string }[] = [
-  { text: "   \u2584\u259f\u2588\u2588\u2599\u2584   ", color: COLORS.accent },
-  { text: "    \u2580\u2588\u2588\u2580    ", color: COLORS.leaf },
-  { text: "     \u2551\u2551     ", color: COLORS.bark },
-  { text: "  \u2572_ \u2551\u2551 _\u2571  ", color: COLORS.bark },
-  { text: " \u2572\u2572 \u2572\u256b\u256b\u2571 \u2571\u2571 ", color: COLORS.leaf },
-  { text: "  \u2572\u2572_\u2572\u2571_\u2571\u2571  ", color: COLORS.deep },
+export const FALLBACK_ART: { text: string; color: "leaf" | "deep" | "accent" | "bark" }[] = [
+  { text: "   \u2584\u259f\u2588\u2588\u2599\u2584   ", color: "accent" },
+  { text: "    \u2580\u2588\u2588\u2580    ", color: "leaf" },
+  { text: "     \u2551\u2551     ", color: "bark" },
+  { text: "  \u2572_ \u2551\u2551 _\u2571  ", color: "bark" },
+  { text: " \u2572\u2572 \u2572\u256b\u256b\u2571 \u2571\u2571 ", color: "leaf" },
+  { text: "  \u2572\u2572_\u2572\u2571_\u2571\u2571  ", color: "deep" },
 ];

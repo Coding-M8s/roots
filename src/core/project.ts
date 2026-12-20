@@ -62,12 +62,12 @@ export function findCommand(config: ProjectConfig, name: string): ProjectCommand
  * Run a project command through the user's shell in its own process group, output merged.
  * On abort: SIGTERM to the group, SIGKILL after 3 s. Returns the exit code (128+n when killed by signal n).
  */
-export function runCommand(cwd: string, cmd: Pick<ProjectCommand, "run">, o: { signal?: AbortSignal; onOutput?: (chunk: string) => void } = {}): Promise<number> {
+export function runCommand(cwd: string, cmd: Pick<ProjectCommand, "run">, o: { signal?: AbortSignal; onOutput?: (chunk: string) => void; env?: NodeJS.ProcessEnv } = {}): Promise<number> {
   if (o.signal?.aborted) return Promise.resolve(130);
   const posix = process.platform !== "win32";
   const shell = process.env.SHELL || "sh";
   return new Promise((resolve, reject) => {
-    const child = spawn(shell, ["-c", cmd.run], { cwd, detached: posix, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(shell, ["-c", cmd.run], { cwd, detached: posix, stdio: ["ignore", "pipe", "pipe"], env: o.env ?? process.env });
     const decoders = [new TextDecoder(), new TextDecoder()];
     [child.stdout, child.stderr].forEach((s, i) => s?.on("data", (b: Buffer) => o.onOutput?.(decoders[i]!.decode(b, { stream: true }))));
     let killTimer: ReturnType<typeof setTimeout> | undefined;

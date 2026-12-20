@@ -22,6 +22,7 @@ import { Transcript } from "./components/Transcript.tsx";
 import { agentBilling, agentName, cwdName, findAgent, printable } from "./format.ts";
 import { useController } from "./hooks.ts";
 import { parseSlash } from "./slash.ts";
+import { commandEnv } from "./theme.ts";
 import { authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
 
@@ -138,7 +139,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     let last = 0;
     attempt(async () => {
       try {
-        const code = await runCommand(dir, { run: command }, { signal: r.abort.signal, onOutput: (t) => {
+        const code = await runCommand(dir, { run: command }, { signal: r.abort.signal, env: commandEnv(), onOutput: (t) => {
           r.output = (r.output + t).slice(-OUTPUT_KEPT);
           if (Date.now() - last > 100) { last = Date.now(); bump(); }
         } });

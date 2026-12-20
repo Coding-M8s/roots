@@ -6,9 +6,10 @@ import { App } from "./App.tsx";
 import { flagBool, flagStr, parseArgs } from "./args.ts";
 import { HELP, cmdAgents, cmdAuth, cmdModels, cmdRun, cmdSessions } from "./commands.ts";
 import { printStartupImage } from "./branding.ts";
+import { setTheme } from "./theme.ts";
 import { createRuntime } from "./runtime.ts";
 import { SessionPool } from "../core/pool.ts";
-import { cmdDoctor, cmdMcp, cmdMcpServe, cmdSchedule, cmdTasks, cmdUsage } from "./toolCommands.ts";
+import { cmdDoctor, cmdHost, cmdMcp, cmdMcpServe, cmdSchedule, cmdTasks, cmdTheme, cmdUsage } from "./toolCommands.ts";
 
 const RESTORE = "\x1b[?25h\x1b[?2004l\x1b[<u";
 const FORCE_DISPOSE_MS = 2000;
@@ -30,6 +31,7 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
     return 1;
   }
   const rt = await createRuntime({ agents: true });
+  setTheme(rt.controller.config.preferences.get<string>("theme"));
   const pool = new SessionPool(rt.controller);
   const imagePrinted = printStartupImage();
   let exiting = false;
@@ -95,6 +97,8 @@ export async function main(argv: string[]): Promise<number> {
     case "usage": return cmdUsage(a);
     case "mcp": return cmdMcp(a);
     case "tasks": return cmdTasks(a);
+    case "theme": return cmdTheme(a);
+    case "host": return cmdHost(a);
     case "schedule": return cmdSchedule(a);
     case "doctor": return cmdDoctor(a);
     case "mcp-serve": return cmdMcpServe(a); // started by agents, not by people

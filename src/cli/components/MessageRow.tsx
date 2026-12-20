@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Text, useWindowSize } from "ink";
-import { COLORS } from "../branding.ts";
 import { renderMarkdown } from "../markdown.ts";
+import { recolor, theme } from "../theme.ts";
 import type { Item } from "../transcript.ts";
 import { WelcomeScreen } from "./WelcomeScreen.tsx";
 
@@ -14,7 +14,7 @@ export function MessageRow({ item }: { item: Item }) {
     case "tool": return <Text dimColor>  {item.text}</Text>;
     case "handoff": return <Text dimColor>{item.text}</Text>;
     case "notice":
-      return <Text color={item.tone === "error" ? "red" : undefined} dimColor={item.tone === "dim"}>{item.text}</Text>;
+      return <Text color={item.tone === "error" ? theme().error : undefined} dimColor={item.tone === "dim"}>{item.text}</Text>;
     case "assistant": {
       const md = item.text.trim() ? renderMarkdown(item.text, Math.max(20, columns - 2)) : "";
       const tag = item.status === "interrupted" ? "(interrupted)" : item.status === "error" ? "(error)" : "";
@@ -22,9 +22,9 @@ export function MessageRow({ item }: { item: Item }) {
         <Box flexDirection="column" marginTop={1}>
           {item.agentLabel && <Text dimColor bold>{item.agentLabel}</Text>}
           <Box>
-            <Text color={COLORS.leaf}>{"⏺ "}</Text>
+            <Text color={theme().leaf}>{"⏺ "}</Text>
             <Box flexDirection="column" flexShrink={1}>
-              {md ? <Text>{md}</Text> : null}
+              {md ? <Text>{recolor(md)}</Text> : null}
               {tag ? <Text dimColor>{tag}</Text> : null}
             </Box>
           </Box>

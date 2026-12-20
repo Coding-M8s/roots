@@ -13,7 +13,7 @@ import type { AgentEvent, PermissionOption } from "../core/types.ts";
 import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
 import { agentBilling, agentStatus, billingLabel, cwdName, relTime, table } from "./format.ts";
 import { createRuntime } from "./runtime.ts";
-import { SiwcAuth } from "../core/siwc.ts";
+import { SiwcAuth, fileSiwcLock } from "../core/siwc.ts";
 import pkg from "../../package.json";
 
 export const EXIT = { ok: 0, error: 1, blocked: 2, cancelled: 130 } as const;
@@ -31,6 +31,7 @@ Usage
   roots agents add <id> --command <exe> [--args a b c | -- a b c]
   roots agents set <instance> <key> <value>
                                        keys: claudeConfigDir <path|-> (Claude login mode: config dir, - clears),
+                                             codexHome <path|-> (ChatGPT login mode: Codex folder, - clears),
                                              trustProjectMcp <true|false>
   roots models [instance]
   roots sessions [--search <q>] [--archived] [--json]
@@ -38,6 +39,8 @@ Usage
   roots usage [7d] [--by agent|project|day]
   roots mcp ...                        MCP servers shared with every agent (roots mcp help)
   roots tasks [on|off]                 let an agent give work to your other agents
+  roots theme [dark|light|none]        colors of the window (NO_COLOR turns them off)
+  roots host [<server> github|gitlab|-]   say which kind a self-hosted server is
   roots schedule ...                   prompts that run by themselves (roots schedule help)
   roots doctor [--vacuum]              check the installation
   roots auth [status]
@@ -74,7 +77,7 @@ export async function cmdAgents(a: ParsedArgs): Promise<number> {
   }
   if (sub === "set") {
     const [id, key, value] = rest;
-    if (!id || !key || value === undefined) { err("Usage: roots agents set <instance> <claudeConfigDir|trustProjectMcp> <value>"); return EXIT.error; }
+    if (!id || !key || value === undefined) { err("Usage: roots agents set <instance> <claudeConfigDir|codexHome|trustProjectMcp> <value>"); return EXIT.error; }
     return withRuntime(async (rt) => {
       try {
         rt.controller.config.setInstanceOption(id, key, value);
@@ -262,7 +265,7 @@ export async function cmdAuth(a: ParsedArgs): Promise<number> {
       const id = rest[0];
       const inst = id ? cfg.getInstance(id) : undefined;
       if (!inst || inst.driverId !== "codex") { err(`Usage: roots auth ${sub} <codex-instance>   (e.g. codex)`); return EXIT.error; }
-      const siwc = new SiwcAuth({ secrets: rt.secrets, prefs: cfg.preferences });
+      const siwc = new SiwcAuth({ secrets: rt.secrets, prefs: cfg.preferences, lock: fileSiwcLock() });
       if (sub === "logout") {
         const { revoked } = await siwc.logout();
         out(revoked ? "Signed out: refresh token revoked, local tokens deleted." : "Local tokens deleted, but remote revocation was not confirmed. Disconnect Roots in ChatGPT Settings to be sure.");

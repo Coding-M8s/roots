@@ -1,6 +1,6 @@
 import React, { useEffect, useReducer, useRef } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { filterCommands } from "../slash.ts";
 import { SlashCommandMenu } from "./SlashCommandMenu.tsx";
 
@@ -183,7 +183,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
 
   return (
     <Box flexDirection="column">
-      <Box borderStyle="single" borderColor="gray" borderLeft={false} borderRight={false} flexDirection="column">
+      <Box borderStyle="single" borderColor={theme().border} borderLeft={false} borderRight={false} flexDirection="column">
         {first > 0 && <Text dimColor>  … {first} earlier line{first > 1 ? "s" : ""}</Text>}
         {visible.map((ln, k) => {
           const r = first + k;
@@ -191,7 +191,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
           const hasCursor = active && r === row;
           return (
             <Text key={r} color={undefined}>
-              <Text color={COLORS.leaf}>{prefix}</Text>
+              <Text color={theme().leaf}>{prefix}</Text>
               {hasCursor ? (
                 <>
                   {ln.slice(0, col)}
@@ -206,7 +206,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       </Box>
       {b.armed ? <Text dimColor>Press Ctrl+C again to exit</Text> : null}
       {list.length > 0 && <SlashCommandMenu query={b.v} selected={Math.min(b.menu, list.length - 1)} commands={list} />}
-      {fileList.map((f, i) => <Text key={f} wrap="truncate-end" color={i === Math.min(b.menu, fileList.length - 1) ? COLORS.leaf : undefined} dimColor={i !== b.menu}>{i === Math.min(b.menu, fileList.length - 1) ? "❯ " : "  "}{f}</Text>)}
+      {fileList.map((f, i) => <Text key={f} wrap="truncate-end" color={i === Math.min(b.menu, fileList.length - 1) ? theme().leaf : undefined} dimColor={i !== b.menu}>{i === Math.min(b.menu, fileList.length - 1) ? "❯ " : "  "}{f}</Text>)}
     </Box>
   );
 }

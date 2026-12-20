@@ -1,18 +1,18 @@
 import React from "react";
 import { Box, Text } from "ink";
 import type { ToolCallState } from "../../core/controller.ts";
-import { COLORS } from "../branding.ts";
+import { theme } from "../theme.ts";
 import { useSpinner } from "../hooks.ts";
 
 export function ToolLine({ tool }: { tool: ToolCallState }) {
   const running = tool.status === "running" || tool.status === "pending";
   const spin = useSpinner(running);
-  const color = tool.status === "failed" ? "red" : COLORS.leaf;
+  const color = tool.status === "failed" ? theme().error : theme().leaf;
   return (
     <Box>
       <Text color={color}>{running ? `${spin} ` : "⏺ "}</Text>
       <Text dimColor={!running} wrap="truncate-end">{tool.title}</Text>
-      {tool.status === "failed" && <Text color="red"> (failed)</Text>}
+      {tool.status === "failed" && <Text color={theme().error}> (failed)</Text>}
     </Box>
   );
 }

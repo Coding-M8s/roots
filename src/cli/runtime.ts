@@ -8,6 +8,7 @@ import { createMockDriver, type MockScript } from "../core/testing/mock-adapter.
 import type { DriverDefinition } from "../core/types.ts";
 import { restore, save } from "../core/checkpoints.ts";
 import { McpStore, resolveMcp } from "../core/mcp.ts";
+import { setHostProviders, type HostMap } from "../core/hosting.ts";
 import { tasksServer } from "./tasks.ts";
 import { openDb, resolveDataDir } from "../storage/db.ts";
 import { makeRepos } from "../storage/repositories.ts";
@@ -78,6 +79,7 @@ export async function createRuntime(opts: { agents?: boolean } = {}): Promise<Ru
       },
     }),
   });
+  setHostProviders(() => controller.config.preferences.get<HostMap>("hostProviders"));
   if (opts.agents) await controller.init();
   return { controller, dataDir, dbPath, secrets: new SecretStore() };
 }
