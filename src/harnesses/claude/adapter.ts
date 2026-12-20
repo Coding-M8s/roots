@@ -431,10 +431,13 @@ export class ClaudeAdapter implements AgentAdapter {
    */
   async listModels(): Promise<ModelInfo[]> {
     if (this.modelCache) return this.modelCache;
-    const live = await this.sdkModels().catch(() => undefined);
+    // One process at a time: a second caller waits for the first.
+    this.modelRun ??= this.sdkModels().catch(() => undefined).finally(() => { this.modelRun = undefined; });
+    const live = await this.modelRun;
     if (live?.length) return (this.modelCache = live);
     return this.aliasModels();
   }
+  private modelRun?: Promise<ModelInfo[] | undefined>;
 
   private async sdkModels(): Promise<ModelInfo[] | undefined> {
     const gate = checkAuthAllowed(this.o.instance);

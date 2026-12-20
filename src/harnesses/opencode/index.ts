@@ -40,6 +40,9 @@ async function defaultAuthList(exe: string, env: Record<string, string | undefin
   return r.stdout + r.stderr;
 }
 
+/** How long the account label and the model gate of one turn share a read of `opencode auth list`. */
+const SHARE_MS = 2000;
+
 /** Parse `opencode models`: one `provider/model` id per line. */
 export function parseOpencodeModels(out: string): ModelInfo[] {
   return stripAnsi(out)
@@ -56,9 +59,18 @@ export function createOpencodeAdapter(
   deps: OpencodeDeps = {},
 ) {
   const exeOf = () => instance.executable ?? "opencode";
-  const credentials = async (): Promise<OpencodeCredential[]> => {
+  const read = async (): Promise<OpencodeCredential[]> => {
     const exe = Bun.which(exeOf()) ?? exeOf();
     return parseOpencodeAuthList(await (deps.runAuthList ?? defaultAuthList)(exe, instance.env ?? {}));
+  };
+  // The account label and the model gate of one turn share one read. The window is short on purpose: the next turn reads fresh.
+  let recent: { at: number; p: Promise<OpencodeCredential[]> } | undefined;
+  const credentials = (): Promise<OpencodeCredential[]> => {
+    if (recent && Date.now() - recent.at < SHARE_MS) return recent.p;
+    const mine = { at: Date.now(), p: read() };
+    recent = mine;
+    mine.p.catch(() => { if (recent === mine) recent = undefined; });
+    return mine.p;
   };
   return new AcpAdapter({
     driverId: "opencode",

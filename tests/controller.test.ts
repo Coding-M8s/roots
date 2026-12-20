@@ -386,6 +386,29 @@ describe("finding 5: refreshAgents is cheap", () => {
   });
 });
 
+describe("probeAgent sharing", () => {
+  test("two callers at once run one probe", async () => {
+    const { ctl, adapter } = makeApp();
+    const a = adapter("mock-a");
+    let n = 0;
+    const ga = a.getAuthStatus.bind(a); a.getAuthStatus = async () => { n++; await Bun.sleep(20); return ga(); };
+    await ctl.init();
+    const [x, y] = await Promise.all([ctl.probeAgent("mock-a"), ctl.probeAgent("mock-a")]);
+    expect(n).toBe(1);
+    expect(x).toBe(y);
+  });
+  test("a config change during the probe does not leave the row on checking", async () => {
+    const { ctl, adapter, config } = makeApp();
+    const a = adapter("mock-a");
+    const ga = a.getAuthStatus.bind(a); let first = true;
+    a.getAuthStatus = async () => { if (first) { first = false; config.optIn("mock-a", "mock"); } return ga(); };
+    await ctl.init();
+    const v = await ctl.probeAgent("mock-a");
+    expect(v?.auth || v?.error).toBeTruthy();
+    expect(ctl.getState().agents.find((x) => x.instanceId === "mock-a")?.auth).toBeTruthy();
+  });
+});
+
 describe("finding 6: permissions never auto-select", () => {
   test("cancelPermission answers with the cancelled sentinel, not an option id", async () => {
     const { ctl, adapter } = makeApp({ mocks: { "mock-a": { script: { permission: { title: "p" } } } } });

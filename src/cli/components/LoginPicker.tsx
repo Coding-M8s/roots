@@ -20,7 +20,7 @@ export function LoginPicker(p: {
   onRun: (instanceId: string) => Promise<string>;
   onCancel: () => void;
 }) {
-  const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set(p.agents.map((a) => a.instanceId)));
+  const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set(p.agents.filter((a) => a.allowed && (!a.availability || (a.availability.installed && !a.auth))).map((a) => a.instanceId)));
   const [note, setNote] = useState<string>();
   const done = (id: string) => setChecking((s) => { const n = new Set(s); n.delete(id); return n; });
   useEffect(() => { for (const a of p.agents) p.probe(a.instanceId).catch(() => {}).finally(() => done(a.instanceId)); }, []);

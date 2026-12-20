@@ -78,7 +78,7 @@ export interface AuthStatus {
   detail: string;
   /** Set when the selected method is blocked by compliance policy. */
   blockedReason?: string;
-  /** Which account the agent is signed in with. Shown on screen only: never logged, stored or sent to an agent. */
+  /** Which account the agent is signed in with. Shown on screen. Never logged or sent to an agent. Kept only in the local probe cache (see the controller). */
   account?: { label?: string; folder?: string };
 }
 
