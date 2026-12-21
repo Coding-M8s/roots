@@ -92,6 +92,66 @@ describe("claude adapter", () => {
     expect((evs.find((e) => e.type === "session.started") as any).resumed).toBe(true);
   });
 
+  test("reuses one query and routes permissions to the current turn", async () => {
+    const caps: Captured[] = [];
+    const a = adapter((params) => {
+      caps.push({ params, closed: false });
+      return (async function* () {
+        yield init();
+        for await (const message of params.prompt as AsyncIterable<any>) {
+          if (message.message.content === "second") {
+            expect((await params.options!.canUseTool("Bash", { command: "x" }, {})).behavior).toBe("deny");
+          }
+          yield ok;
+        }
+      })();
+    });
+    const s = session();
+    const run = (turnId: string, prompt: string) => collect(a.execute(s, { turnId, prompt }, new AbortController().signal), async (e) => {
+      if (e.type === "permission.requested") await a.respondToPermission(e.requestId, "deny");
+    });
+    try {
+      expect(types(await run("first", "first")).at(-1)).toBe("turn.completed");
+      const second = await run("second", "second");
+      expect(types(second)).toEqual(["turn.started", "permission.requested", "permission.resolved", "usage.updated", "turn.completed"]);
+      expect(second.every((e) => e.turnId === "second")).toBe(true);
+      expect(caps).toHaveLength(1);
+    } finally {
+      await a.dispose();
+    }
+  });
+
+  test("changing access or auth restarts the query before sending the prompt", async () => {
+    const instance: AgentInstanceConfig = { ...inst, optedInAuthMethods: ["claude_code_login"] };
+    const caps: Captured[] = [];
+    const a = adapter((params) => {
+      const cap = { params, closed: false };
+      caps.push(cap);
+      return Object.assign((async function* () {
+        yield init(params.options!.extraArgs ? "ANTHROPIC_API_KEY" : "none");
+        for await (const _ of params.prompt as AsyncIterable<any>) yield ok;
+      })(), { close: () => { cap.closed = true; } });
+    }, undefined, instance);
+    const s = session();
+    const send = (access: "full" | "ask") => collect(a.execute(s, { ...req, access }, new AbortController().signal));
+    try {
+      expect(types(await send("full")).at(-1)).toBe("turn.completed");
+      expect(types(await send("ask")).at(-1)).toBe("turn.completed");
+      expect(caps[0]!.closed).toBe(true);
+      expect(caps[1]!.params!.options!.permissionMode).toBe("default");
+      expect(caps[1]!.params!.options!.allowDangerouslySkipPermissions).toBeUndefined();
+      expect(caps[1]!.params!.options!.resume).toBe("sess-1");
+      instance.authMethodId = "claude_code_login";
+      expect(types(await send("ask")).at(-1)).toBe("turn.completed");
+      expect(caps).toHaveLength(3);
+      expect(caps[1]!.closed).toBe(true);
+      expect(caps[2]!.params!.options!.env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(caps[2]!.params!.options!.extraArgs).toBeUndefined();
+    } finally {
+      await a.dispose();
+    }
+  });
+
   describe("saved session no longer exists", () => {
     const GONE = "No conversation found with session ID: sess-1";
     const MSG = "This Claude session no longer exists. Send your message again to continue in a new session with this conversation's history.";

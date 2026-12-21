@@ -34,6 +34,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { checkAuthAllowed } from "../../core/compliance.ts";
 import type {
   AgentAdapter,
@@ -363,11 +364,39 @@ interface TurnState {
 
 type Item = { kind: "event"; body: AgentEventBody; meta?: Record<string, unknown> } | { kind: "end" };
 
+interface ClaudeTurn {
+  canUseTool: (tool: string, input: Record<string, unknown>, opts: { signal?: AbortSignal; suggestions?: any[]; toolUseID?: string }) => Promise<any>;
+  askQuestions: (input: Record<string, any>, toolUseID?: string) => Promise<QuestionAnswers | null>;
+  steer: (text: string, attachments?: Attachment[]) => boolean;
+  cancel: () => void;
+  message: (message: any) => void;
+  ended: (error?: unknown) => void;
+}
+
+interface ClaudeProcess {
+  config: {
+    cwd: string;
+    exe: string;
+    loginMode: boolean;
+    mode: ReturnType<typeof permissionModeFor>;
+    env: Record<string, string>;
+    servers?: Record<string, any>;
+  };
+  modelId?: string;
+  nativeId: string;
+  input: InputStream;
+  abort: AbortController;
+  q: ClaudeQuery;
+  readonly stderrTail: string;
+  turn?: ClaudeTurn;
+}
+
 export class ClaudeAdapter implements AgentAdapter {
   readonly instanceId: string;
   readonly driverId = "claude" as const;
   private pending = new Map<string, (optionId: string) => void>();
-  private live = new Map<string, { q: ClaudeQuery; abort: AbortController; steer: (text: string, attachments?: Attachment[]) => boolean }>();
+  private live = new Map<string, ClaudeProcess>();
+  private disposed = false;
   private questions = new Map<string, (answers: QuestionAnswers | null) => void>();
   private commands = new Map<string, AgentCommand[]>();
   /** Last total_cost_usd per native session: the SDK total is cumulative, a turn's cost is the difference. */
@@ -459,7 +488,13 @@ export class ClaudeAdapter implements AgentAdapter {
   async setModel(session: AgentSession, modelId: string): Promise<void> {
     session.modelId = modelId;
     const live = this.live.get(session.rootsSessionId);
-    if (live?.q.setModel) await live.q.setModel(modelId === "default" ? undefined : modelId).catch(() => {});
+    if (live?.nativeId !== session.nativeSessionId || !live?.q.setModel) return;
+    try {
+      await live.q.setModel(modelId === "default" ? undefined : modelId);
+      live.modelId = modelId;
+    } catch {
+      // The next turn starts a process with the requested model.
+    }
   }
 
   async respondToPermission(requestId: string, optionId: string): Promise<void> {
@@ -477,7 +512,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async steer(session: AgentSession, text: string, attachments?: Attachment[]): Promise<boolean> {
-    return this.live.get(session.rootsSessionId)?.steer(text, attachments) ?? false;
+    return this.live.get(session.rootsSessionId)?.turn?.steer(text, attachments) ?? false;
   }
 
   /** Cached from the last init message for this cwd. Never starts a query. */
@@ -486,13 +521,15 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async cancel(session: AgentSession): Promise<void> {
-    const live = this.live.get(session.rootsSessionId);
-    if (!live) return;
-    live.abort.abort();
+    this.live.get(session.rootsSessionId)?.turn?.cancel();
   }
 
   async dispose(): Promise<void> {
-    for (const l of this.live.values()) l.abort.abort();
+    this.disposed = true;
+    for (const [id, live] of this.live) {
+      live.turn?.cancel();
+      this.closeProcess(id, live);
+    }
     for (const r of this.pending.values()) r("deny");
     this.pending.clear();
     for (const r of this.questions.values()) r(null);
@@ -503,6 +540,79 @@ export class ClaudeAdapter implements AgentAdapter {
     if (this.o.queryFn) return this.o.queryFn;
     const mod = await import("@anthropic-ai/claude-agent-sdk");
     return mod.query as unknown as ClaudeQueryFn;
+  }
+
+  private closeProcess(id: string, live: ClaudeProcess): void {
+    if (this.live.get(id) === live) this.live.delete(id);
+    if (live.abort.signal.aborted) return;
+    live.abort.abort();
+    live.input.close();
+    try { live.q.close?.(); } catch {}
+  }
+
+  private startProcess(query: ClaudeQueryFn, session: AgentSession, config: ClaudeProcess["config"], turn: ClaudeTurn): ClaudeProcess {
+    const { cwd, exe, loginMode, mode, env, servers } = config;
+    const input = new InputStream();
+    const abort = new AbortController();
+    let stderrTail = "";
+    const options: Record<string, any> = {
+      cwd,
+      ...mode,
+      canUseTool: (...args: Parameters<ClaudeTurn["canUseTool"]>) => live.turn?.canUseTool(...args)
+        ?? Promise.resolve({ behavior: "deny", message: "No active Roots turn" }),
+      includePartialMessages: true,
+      abortController: abort,
+      pathToClaudeCodeExecutable: exe,
+      env,
+      // API-key mode must never load settings that can override permissions or billing.
+      settingSources: loginMode ? ["user"] : [],
+      additionalDirectories: [cwd],
+      ...(loginMode ? {} : { extraArgs: { bare: null } }),
+      ...(servers ? { mcpServers: servers } : {}),
+      ...(session.modelId && session.modelId !== "default" ? { model: session.modelId } : {}),
+      ...(session.nativeSessionId ? { resume: session.nativeSessionId } : {}),
+      stderr: (d: string) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_BYTES); },
+    };
+    // Full access can skip canUseTool. Its hook must still ask the user.
+    if (mode.permissionMode === "bypassPermissions") {
+      options.hooks = {
+        PreToolUse: [{
+          matcher: "AskUserQuestion",
+          hooks: [async (inp: any, toolUseID?: string) => {
+            const a = await live.turn?.askQuestions(inp?.tool_input ?? {}, toolUseID);
+            return { hookSpecificOutput: a
+              ? { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: answersInput(inp?.tool_input ?? {}, a) }
+              : { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: DISMISSED } };
+          }],
+        }],
+      };
+    }
+    let q: ClaudeQuery;
+    try {
+      q = query({ prompt: input, options });
+    } catch (e) {
+      abort.abort();
+      input.close();
+      throw e;
+    }
+    const live: ClaudeProcess = { config, modelId: session.modelId, nativeId: session.nativeSessionId, input, abort, q, turn, get stderrTail() { return stderrTail; } };
+    this.live.set(session.rootsSessionId, live);
+    void this.readProcess(session.rootsSessionId, live);
+    return live;
+  }
+
+  private async readProcess(id: string, live: ClaudeProcess): Promise<void> {
+    try {
+      for await (const message of live.q) {
+        if (live.abort.signal.aborted) break;
+        live.turn?.message(message);
+      }
+      live.turn?.ended();
+    } catch (e) {
+      live.turn?.ended(e);
+    } finally {
+      this.closeProcess(id, live);
+    }
   }
 
   async *execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
@@ -518,19 +628,17 @@ export class ClaudeAdapter implements AgentAdapter {
     });
     yield wrap({ type: "turn.started" });
 
+    const id = session.rootsSessionId;
     const gate = checkAuthAllowed(this.o.instance);
     if (!gate.allowed) {
       yield wrap({ type: "execution.error", message: gate.reason, recoverable: false });
       return;
     }
     const loginMode = gate.method.id === LOGIN_METHOD;
-    let apiKey: string | undefined;
-    if (!loginMode) {
-      apiKey = await this.o.ctx.getSecret(KEY_NAME);
-      if (!apiKey) {
-        yield wrap({ type: "execution.error", message: NO_KEY_DETAIL, recoverable: false });
-        return;
-      }
+    const apiKey = loginMode ? undefined : await this.o.ctx.getSecret(KEY_NAME);
+    if (!loginMode && !apiKey) {
+      yield wrap({ type: "execution.error", message: NO_KEY_DETAIL, recoverable: false });
+      return;
     }
     const exe = this.o.queryFn ? this.candidates()[0]! : findExecutable(this.candidates());
     if (!exe) {
@@ -539,10 +647,6 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const abort = new AbortController();
-    const onAbort = () => abort.abort();
-    if (signal.aborted) abort.abort();
-    else signal.addEventListener("abort", onAbort, { once: true });
-
     const queue = new AsyncQueue<Item>();
     const push = (body: AgentEventBody, meta?: Record<string, unknown>) => queue.push({ kind: "event", body, meta });
     const myPending = new Set<string>();
@@ -608,139 +712,110 @@ export class ClaudeAdapter implements AgentAdapter {
     };
 
     const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
-    const mode = permissionModeFor(access);
-    const options: Record<string, any> = {
-      cwd: session.cwd,
-      ...mode,
-      canUseTool,
-      includePartialMessages: true,
-      abortController: abort,
-      pathToClaudeCodeExecutable: exe,
-      env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
-      // API-key mode: never load project/user/local settings (permissions.allow, env, apiKeyHelper).
-      // Login mode: only the user's own Claude settings.
-      settingSources: loginMode ? ["user"] : [],
-      additionalDirectories: [session.cwd],
-      // --bare would skip OAuth/keychain, so login mode must not pass it.
-      ...(loginMode ? {} : { extraArgs: { bare: null } }),
-    };
-    // bypassPermissions may skip canUseTool for questions; a PreToolUse hook is the supported way to still ask.
-    if (mode.permissionMode === "bypassPermissions") {
-      options.hooks = {
-        PreToolUse: [{
-          matcher: "AskUserQuestion",
-          hooks: [async (inp: any, toolUseID?: string) => {
-            const a = await askQuestions(inp?.tool_input ?? {}, toolUseID);
-            return { hookSpecificOutput: a
-              ? { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: answersInput(inp?.tool_input ?? {}, a) }
-              : { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: DISMISSED } };
-          }],
-        }],
-      };
-    }
     let servers: Record<string, any> | undefined;
     if (this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
     // Roots list wins on a name clash. Stdio servers never inherit Claude credentials through their env.
     if (session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
-    if (servers) options.mcpServers = servers;
-    if (session.modelId && session.modelId !== "default") options.model = session.modelId;
-    if (session.nativeSessionId) options.resume = session.nativeSessionId;
-    const resumed = !!session.nativeSessionId;
-    // Bounded stderr tail, used ONLY to recognise a missing session; never logged, emitted or stored.
-    let stderrTail = "";
-    options.stderr = (d: string) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_BYTES); };
-    const sessionGoneBody = () => ({ type: "execution.error", message: SESSION_GONE_MESSAGE, recoverable: true, sessionGone: true }) as const;
-
-    // A raw command goes verbatim: no handoff context, no attachments.
-    const text = request.handoffContext && !request.rawCommand ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
-    const input = new InputStream();
-    const userMsg = (content: string | any[], uuid: string) => ({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid });
-    input.push(userMsg(request.rawCommand ? text : buildUserContent(text, request.attachments), randomUUID()));
-    let finishing = false;
-    const steer = (t: string, atts?: Attachment[]): boolean => {
-      if (finishing || abort.signal.aborted) return false;
-      const uuid = randomUUID();
-      if (!input.push(userMsg(buildUserContent(t, atts), uuid))) return false;
-      st.steered.add(uuid);
-      return true;
+    const config = {
+      cwd: session.cwd, exe, loginMode, mode: permissionModeFor(access), servers,
+      env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
     };
+    const resumed = !!session.nativeSessionId;
+    const sessionGoneBody = () => ({ type: "execution.error", message: SESSION_GONE_MESSAGE, recoverable: true, sessionGone: true }) as const;
+    // A raw command goes verbatim: no handoff context, no attachments.
+    const text = request.handoffContext && !request.rawCommand ? `${request.handoffContext}
 
-    let q: ClaudeQuery;
-    try {
-      q = (await this.getQueryFn())({ prompt: input, options });
-    } catch (e) {
-      signal.removeEventListener("abort", onAbort);
-      input.close();
-      yield wrap({ type: "execution.error", message: errMsg(e), recoverable: false });
-      return;
-    }
-    this.live.set(session.rootsSessionId, { q, abort, steer });
+---
 
-    // Pump SDK messages into the shared queue (permission events share it).
-    let refused: string | undefined;
+${request.prompt}` : request.prompt;
+    const userMsg = (content: string | any[], uuid: string) => ({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid });
+    let live: ClaudeProcess | undefined;
+    let finishing = false;
     let grace: ReturnType<typeof setTimeout> | undefined;
-    const pump = (async () => {
-      try {
-        for await (const m of q) {
-          if (refused) break;
-          if (grace) { clearTimeout(grace); grace = undefined; }
-          const r = this.handleMessage(m, session, resumed, st, push, loginMode);
-          if (r?.refuse) {
-            refused = r.refuse;
-            abort.abort();
-            try { q.close?.(); } catch {}
-            break;
-          }
-          if (m?.type === "system" && m.subtype === "init") void this.cacheModels(q).catch(() => {});
-          if (m?.type === "result") {
-            if (r?.more) {
-              // A steered message is still unanswered: wait for its result, but never forever.
-              grace = setTimeout(() => { finishing = true; push({ type: "turn.completed", stopReason: "end_turn" }); queue.push({ kind: "end" }); }, STEER_GRACE_MS);
-              continue;
-            }
-            break;
-          }
-        }
-        queue.push({ kind: "end" });
-      } catch (e) {
-        if (!refused && !abort.signal.aborted) {
-          if (resumed && (SESSION_GONE_RE.test(errMsg(e)) || SESSION_GONE_RE.test(stderrTail))) push(sessionGoneBody());
-          else push({ type: "execution.error", message: errMsg(e), recoverable: false });
-        }
-        queue.push({ kind: "end" });
-      }
-    })();
-
-    let terminal = false;
-    try {
-      while (true) {
-        const item = await queue.next();
-        if (item.kind === "end") break;
-        if (terminal) continue;
-        // Terminal events end the turn; nothing after them is forwarded.
-        if (item.body.type === "turn.completed" || item.body.type === "execution.error") { terminal = true; finishing = true; }
-        if (refused && item.body.type === "turn.completed") continue;
-        yield wrap(item.body, item.meta);
-        if (terminal) break;
-      }
-      if (!terminal) {
-        if (refused) yield wrap({ type: "execution.error", message: refused, recoverable: false });
-        else if (abort.signal.aborted) yield wrap({ type: "execution.cancelled" });
-        else if (resumed && SESSION_GONE_RE.test(stderrTail)) yield wrap(sessionGoneBody());
-        else yield wrap({ type: "execution.error", message: "Claude ended without a result.", recoverable: true });
-      }
-    } finally {
+    const finish = (keep: boolean) => {
+      if (finishing) return;
       finishing = true;
       if (grace) clearTimeout(grace);
       signal.removeEventListener("abort", onAbort);
-      if (!terminal || refused) abort.abort();
-      // Closing the input is safe now: the turn is over, so no canUseTool answer is outstanding.
-      input.close();
-      try { q.close?.(); } catch {}
-      this.live.delete(session.rootsSessionId);
-      for (const id of myPending) this.pending.delete(id);
-      for (const id of myQuestions) { this.questions.get(id)?.(null); this.questions.delete(id); }
-      await pump.catch(() => {});
+      if (live?.turn === turn) live.turn = undefined;
+      abort.abort();
+      if (!keep && live) this.closeProcess(id, live);
+      queue.push({ kind: "end" });
+    };
+    const onAbort = () => {
+      if (finishing) return;
+      abort.abort();
+      push({ type: "execution.cancelled" });
+      finish(false);
+    };
+    const turn: ClaudeTurn = {
+      canUseTool,
+      askQuestions,
+      cancel: onAbort,
+      steer: (t, atts) => {
+        if (finishing || abort.signal.aborted) return false;
+        const uuid = randomUUID();
+        if (!live?.input.push(userMsg(buildUserContent(t, atts), uuid))) return false;
+        st.steered.add(uuid);
+        return true;
+      },
+      message: (m) => {
+        const result = this.handleMessage(m, session, resumed, st, push, loginMode);
+        if (result?.refuse) {
+          push({ type: "execution.error", message: result.refuse, recoverable: false });
+          finish(false);
+        } else if (m?.type === "system" && m.subtype === "init" && live) {
+          live.nativeId = session.nativeSessionId;
+          if (!live.modelId) live.modelId = session.modelId;
+          void this.cacheModels(live.q).catch(() => {});
+        } else if (m?.type === "result") {
+          if (result?.more && !grace) {
+            // If steer was never acknowledged, close so late output cannot enter the next turn.
+            grace = setTimeout(() => {
+              push({ type: "turn.completed", stopReason: "end_turn" });
+              finish(false);
+            }, STEER_GRACE_MS);
+          } else if (!result?.more) finish(m.subtype === "success" && !m.is_error && !!session.nativeSessionId);
+        }
+      },
+      ended: (e) => {
+        if (resumed && (SESSION_GONE_RE.test(errMsg(e)) || SESSION_GONE_RE.test(live?.stderrTail ?? ""))) push(sessionGoneBody());
+        else if (e !== undefined) push({ type: "execution.error", message: errMsg(e), recoverable: false });
+        else push({ type: "execution.error", message: "Claude ended without a result.", recoverable: true });
+        finish(false);
+      },
+    };
+    try {
+      const query = await this.getQueryFn();
+      if (signal.aborted || this.disposed) {
+        yield wrap({ type: "execution.cancelled" });
+        return;
+      }
+      const previous = this.live.get(id);
+      if (previous?.turn) {
+        yield wrap({ type: "execution.error", message: "Claude already has a running turn for this session.", recoverable: true });
+        return;
+      }
+      if (previous && (previous.nativeId !== session.nativeSessionId || previous.modelId !== session.modelId || !isDeepStrictEqual(previous.config, config))) {
+        this.closeProcess(id, previous);
+      }
+      live = this.live.get(id) ?? this.startProcess(query, session, config, turn);
+      live.turn = turn;
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (!live.input.push(userMsg(request.rawCommand ? text : buildUserContent(text, request.attachments), randomUUID()))) {
+        turn.ended();
+      }
+      while (true) {
+        const item = await queue.next();
+        if (item.kind === "end") break;
+        yield wrap(item.body, item.meta);
+        if (item.body.type === "turn.completed" || item.body.type === "execution.error" || item.body.type === "execution.cancelled") break;
+      }
+    } catch (e) {
+      finish(false);
+      yield wrap({ type: "execution.error", message: errMsg(e), recoverable: false });
+    } finally {
+      finish(false);
     }
   }
 
