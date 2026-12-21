@@ -2,6 +2,7 @@
 import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
+import { notifyMode } from "./terminalNotifications.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
 import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
@@ -182,6 +183,14 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
         onPick: async (level) => ctx.say(await ctl.setEffort(level), "dim"),
       });
       return;
+    }
+    case "notify": {
+      const mode = p.arg.toLowerCase();
+      const prefs = ctl.config.preferences;
+      if (!mode) return ctx.say(`Notifications ${notifyMode(prefs.get("notify"))}.`, "dim");
+      if (mode !== "on" && mode !== "off" && mode !== "bell") return ctx.say("Use /notify on, off or bell.", "dim");
+      prefs.set("notify", mode);
+      return ctx.say(`Notifications ${mode}.`, "dim");
     }
     case "new": await ctx.pool.newSession(sess?.homePath ?? sess?.projectPath ?? ctx.cwd); return;
     case "resume": {
