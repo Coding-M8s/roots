@@ -328,6 +328,8 @@ export interface AgentAdapter {
   getCapabilities(): Promise<AgentCapabilities>;
   getAuthStatus(): Promise<AuthStatus>;
   listModels(): Promise<ModelInfo[]>;
+  /** Generate a small reply without tools or a saved session. */
+  shortText?(modelId: string, prompt: string, signal: AbortSignal): Promise<string | undefined>;
 
   /** Start the connection now so the first turn does not wait for it. Creates no native session and sends nothing. */
   warmUp?(): Promise<void>;
