@@ -171,6 +171,18 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       await ctl.setModel(p.arg);
       return ctx.say(`Model set to ${p.arg}.`, "dim");
     }
+    case "effort": {
+      if (p.arg) return ctx.say(await ctl.setEffort(p.arg.toLowerCase()), "dim");
+      const levels = await ctl.effortLevels();
+      if (!levels.length) return ctx.say("This model does not report effort levels.", "dim");
+      ctx.open({
+        kind: "pick",
+        title: "Effort",
+        items: levels.map((level) => ({ id: level, label: level, current: ctl.activeEffort() === level })),
+        onPick: async (level) => ctx.say(await ctl.setEffort(level), "dim"),
+      });
+      return;
+    }
     case "new": await ctx.pool.newSession(sess?.homePath ?? sess?.projectPath ?? ctx.cwd); return;
     case "resume": {
       if (!p.arg) { openPicker(ctx, {}); return; }

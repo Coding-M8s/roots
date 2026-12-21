@@ -89,6 +89,14 @@ export class ConfigService {
     this.prefs.set("lastModelByInstance", rest);
   }
 
+  efforts(instanceId: string): Record<string, string> {
+    return this.prefs.get<Record<string, string>>(`efforts:${instanceId}`) ?? {};
+  }
+
+  setEffort(instanceId: string, modelId: string, level: string) {
+    this.prefs.set(`efforts:${instanceId}`, { ...this.efforts(instanceId), [modelId]: level });
+  }
+
   /** Auth method a native session was created/resumed under (key: `${rootsSessionId}:${instanceId}`). */
   getNativeAuthMethod(key: string): string | undefined {
     return (this.prefs.get<Record<string, string>>("nativeAuthMethods") ?? {})[key];

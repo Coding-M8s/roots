@@ -360,6 +360,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
           agent={agentName(state, sess.activeInstanceId)}
           {...footerModel(agent, sess.activeModelId)}
           modelId={sess.activeModelId ?? undefined}
+          effort={ctl.activeEffort()}
           plan={agent?.driverId === "opencode" && sess.activeModelId ? opencodeBilling(sess.activeModelId, agent.auth?.account?.label)
             : accountText(agent?.auth).split(" · ")[0]?.match(/plan$/i) ? accountText(agent?.auth).split(" · ")[0] : undefined}
           limits={sess.activeInstanceId ? ctl.limits(sess.activeInstanceId)?.windows : undefined}

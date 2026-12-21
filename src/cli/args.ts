@@ -9,7 +9,7 @@ export interface ParsedArgs {
 }
 
 /** Flags that take a value. Everything else is boolean. */
-const VALUE_FLAGS = new Set(["agent", "model", "resume", "session", "search", "command", "args", "name", "access", "by", "project", "url", "output", "base"]);
+const VALUE_FLAGS = new Set(["agent", "model", "effort", "resume", "session", "search", "command", "args", "name", "access", "by", "project", "url", "output", "base"]);
 /** Flags that may be given more than once; always a list. */
 const LIST_FLAGS = new Set(["env", "header", "attach"]);
 const flagName = (t: string) => t.slice(2).split("=", 1)[0]!;
