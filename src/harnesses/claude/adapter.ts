@@ -563,12 +563,13 @@ export class ClaudeAdapter implements AgentAdapter {
       includePartialMessages: true,
       abortController: abort,
       pathToClaudeCodeExecutable: exe,
-      env,
+      // The SDK adds its own environment entries. Keep the launch config intact for reuse checks.
+      env: { ...env },
       // API-key mode must never load settings that can override permissions or billing.
       settingSources: loginMode ? ["user"] : [],
       additionalDirectories: [cwd],
       ...(loginMode ? {} : { extraArgs: { bare: null } }),
-      ...(servers ? { mcpServers: servers } : {}),
+      ...(servers ? { mcpServers: structuredClone(servers) } : {}),
       ...(session.modelId && session.modelId !== "default" ? { model: session.modelId } : {}),
       ...(session.nativeSessionId ? { resume: session.nativeSessionId } : {}),
       stderr: (d: string) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_BYTES); },

@@ -96,6 +96,7 @@ describe("claude adapter", () => {
     const caps: Captured[] = [];
     const a = adapter((params) => {
       caps.push({ params, closed: false });
+      params.options!.env.CLAUDE_CODE_ENTRYPOINT = "sdk";
       return (async function* () {
         yield init();
         for await (const message of params.prompt as AsyncIterable<any>) {
