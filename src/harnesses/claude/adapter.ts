@@ -386,7 +386,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async getCapabilities(): Promise<AgentCapabilities> {
-    return { streaming: true, resume: true, modelSwitch: true, modelSwitchMidSession: true, permissions: true, cancel: true, mcp: true, images: true, accessLevels: ["ask", "edits", "auto", "full"], accessEnforcedBy: "agent", steer: true, compact: true };
+    return { streaming: true, resume: true, modelSwitch: true, modelSwitchMidSession: true, permissions: true, cancel: true, mcp: true, images: true, accessLevels: ["ask", "edits", "auto", "full"], accessEnforcedBy: "agent", steer: true, compact: true, plan: true };
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
@@ -642,11 +642,12 @@ export class ClaudeAdapter implements AgentAdapter {
     };
 
     const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
-    const mode = permissionModeFor(access);
+    const plan = request.plan === true;
+    const mode = plan ? { permissionMode: "plan" } : permissionModeFor(access);
     const options: Record<string, any> = {
       cwd: session.cwd,
       ...mode,
-      canUseTool,
+      canUseTool: plan ? async () => ({ behavior: "deny", message: "Planning permits only built-in file reads." }) : canUseTool,
       includePartialMessages: true,
       ...(request.effort ? { effort: request.effort } : {}),
       abortController: abort,
@@ -654,10 +655,17 @@ export class ClaudeAdapter implements AgentAdapter {
       env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
       // API-key mode: never load project/user/local settings (permissions.allow, env, apiKeyHelper).
       // Login mode: only the user's own Claude settings.
-      settingSources: loginMode ? ["user"] : [],
+      settingSources: loginMode && !plan ? ["user"] : [],
       additionalDirectories: [session.cwd],
       // --bare would skip OAuth/keychain, so login mode must not pass it.
       ...(loginMode ? {} : { extraArgs: { bare: null } }),
+      ...(plan ? {
+        extraArgs: { ...(loginMode ? {} : { bare: null }), restricted: null, "safe-mode": null },
+        tools: ["Read", "Glob", "Grep"],
+        strictMcpConfig: true,
+        persistSession: false,
+        verbatimPrompts: true,
+      } : {}),
     };
     // bypassPermissions may skip canUseTool for questions; a PreToolUse hook is the supported way to still ask.
     if (mode.permissionMode === "bypassPermissions") {
@@ -674,13 +682,13 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
     let servers: Record<string, any> | undefined;
-    if (this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
+    if (!plan && this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
     // Roots list wins on a name clash. Stdio servers never inherit Claude credentials through their env.
-    if (session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
+    if (!plan && session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
     if (servers) options.mcpServers = servers;
     if (session.modelId && session.modelId !== "default") options.model = session.modelId;
-    if (session.nativeSessionId) options.resume = session.nativeSessionId;
-    const resumed = !!session.nativeSessionId;
+    if (!plan && session.nativeSessionId) options.resume = session.nativeSessionId;
+    const resumed = !plan && !!session.nativeSessionId;
     // Bounded stderr tail, used ONLY to recognise a missing session; never logged, emitted or stored.
     let stderrTail = "";
     options.stderr = (d: string) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_BYTES); };

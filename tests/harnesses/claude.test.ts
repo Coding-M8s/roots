@@ -419,6 +419,27 @@ describe("claude adapter", () => {
       expect(caps).toMatchObject({ images: true, steer: true, compact: true, accessEnforcedBy: "agent", accessLevels: ["ask", "edits", "auto", "full"] });
     });
 
+    test("planning permits only the built-in file readers even at full access", async () => {
+      for (const access of ["ask", "edits", "auto", "full"]) {
+        const cap: Captured = { closed: false };
+        const a = adapter(fakeQuery(async function* ({ options }) {
+          yield init();
+          expect(await options.canUseTool("Bash", { command: "touch should-not-exist" }, {})).toMatchObject({ behavior: "deny" });
+          yield ok;
+        }, cap));
+        const s = { ...session(), nativeSessionId: "normal-session", mcpServers: [{ name: "test", command: "tool" }] };
+        const events = await run(a, { ...req, plan: true, access }, s);
+        expect(types(events).at(-1)).toBe("turn.completed");
+        expect(cap.params!.options).toMatchObject({
+          permissionMode: "plan", tools: ["Read", "Glob", "Grep"], strictMcpConfig: true, persistSession: false,
+          extraArgs: { bare: null, restricted: null, "safe-mode": null },
+        });
+        expect(cap.params!.options!.allowDangerouslySkipPermissions).toBeUndefined();
+        expect(cap.params!.options!.mcpServers).toBeUndefined();
+        expect(cap.params!.options!.resume).toBeUndefined();
+      }
+    });
+
     test("session access is the default for turns", async () => {
       const cap: Captured = { closed: false };
       const a = adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap));
