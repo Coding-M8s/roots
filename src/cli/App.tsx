@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp } from "ink";
 import type { AgentView, RootsController } from "../core/controller.ts";
-import { droppedImage, clipboardImage, mentionedFiles } from "../core/attachments.ts";
+import { attachPaste, discardPaste, droppedImage, clipboardImage, mentionedFiles, type PasteAttachment } from "../core/attachments.ts";
 import { git } from "../core/git.ts";
 import { SessionPool } from "../core/pool.ts";
 import { runCommand } from "../core/project.ts";
@@ -78,7 +78,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const [overlay, setOverlay] = useState<Overlay | undefined>();
   const history = useRef<string[]>([]).current;
   const [insert, setInsert] = useState<{ id: number; text: string } | undefined>();
-  const [files, setFiles] = useState<Attachment[]>([]);
+  const [files, setFiles] = useState<(Attachment | PasteAttachment)[]>([]);
   const [run, setRun] = useState<ProjectRun | undefined>();
   const fileList = useRef<{ cwd: string; at: number; names: string[] }>({ cwd: "", at: 0, names: [] }).current;
 
@@ -149,6 +149,25 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   };
   const compose = (text: string) => setInsert((i) => ({ id: (i?.id ?? 0) + 1, text }));
   const addAttachment = (a: Attachment) => setFiles((l) => (l.some((x) => x.path === a.path) ? l : [...l, a]));
+  const latestPaste = files.findLast((f): f is PasteAttachment => "pasteBytes" in f);
+  const removePaste = (inline = false): string | undefined => {
+    if (!latestPaste) { say("No pasted text attachment.", "dim"); return undefined; }
+    const text = discardPaste(latestPaste, inline);
+    setFiles((list) => list.filter((f) => f.path !== latestPaste.path));
+    if (!inline) say("Pasted text removed.", "dim");
+    return text;
+  };
+  const handlePaste = (text: string): boolean => {
+    try {
+      const file = attachPaste(text, dataDir) ?? droppedImage(text);
+      if (!file) return false;
+      addAttachment(file);
+      return true;
+    } catch (e) {
+      say(`Could not attach the pasted text. ${errText(e)}`, "error");
+      return false;
+    }
+  };
   /** Run something the user confirmed or picked; show a failure instead of crashing. */
   const attempt = (f: () => unknown) => { void (async () => { try { await f(); } catch (e) { say(errText(e), "error"); } })(); };
   const runProjectCommand = (name: string, command: string, dir: string) => {
@@ -171,7 +190,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   };
 
   const ctx: SlashCtx = {
-    ctl, pool, cwd, dataDir, dbPath, say, compose, addAttachment, runProjectCommand,
+    ctl, pool, cwd, dataDir, dbPath, say, compose, addAttachment, removePaste, runProjectCommand,
     open: setOverlay,
     redraw: () => { store.sessionId = undefined; bump(); },
     clear: () => {
@@ -182,25 +201,27 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     exit: () => exit(),
   };
 
-  const submit = (text: string) => {
+  const takeAttachments = (text: string): Attachment[] => {
+    const all = [...files, ...mentionedFiles(text, root)].filter((a, i, l) => l.findIndex((x) => x.path === a.path) === i);
+    if (files.length) setFiles([]);
+    return all;
+  };
+  const submit = (draft: string) => {
+    const text = draft || "Read the attached text.";
     history.push(text);
-    const take = (): Attachment[] => {
-      const all = [...files, ...mentionedFiles(text, root)].filter((a, i, l) => l.findIndex((x) => x.path === a.path) === i);
-      if (files.length) setFiles([]);
-      return all;
-    };
     if (text.startsWith("//") && parseSlash(text.slice(1))) attempt(() => ctl.submit(text.slice(1), { raw: true }));
     else if (text.startsWith("/") && parseSlash(text) && !/^\/[^\s]*\//.test(text)) attempt(() => runSlash(ctx, text));
     else {
       const others = pool.sharingDirectory(ctl);
       if (others.length && !state.busy) say(`Note: "${others[0]}" also works in this folder now. They can overwrite each other's files. /worktree gives a session its own folder.`, "dim");
-      const attachments = take();
+      const attachments = takeAttachments(text);
       attempt(() => ctl.submit(text, attachments.length ? { attachments } : {}));
     }
   };
-  const steer = (text: string) => {
+  const steer = (draft: string) => {
+    const text = draft || "Read the attached text.";
     history.push(text);
-    const attachments = mentionedFiles(text, root);
+    const attachments = takeAttachments(text);
     attempt(async () => { if ((await ctl.steer(text, attachments.length ? attachments : undefined)) === "queued") say("The agent cannot take a message now. It is queued.", "dim"); });
   };
   /** Drafts survive a restart, unless one looks like it holds a secret. */
@@ -353,7 +374,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         </Box>
       )}
       {state.goal && <Text dimColor wrap="truncate-end">Goal: {printable(state.goal.text)} · /goal stop</Text>}
-      {files.length > 0 && <Text dimColor wrap="truncate-end">Attached: {files.map((f) => cwdName(f.path)).join(", ")}</Text>}
+      {files.length > 0 && <Text dimColor wrap="truncate-end">
+        Attached: {files.map((f) => "pasteBytes" in f ? `Pasted text (${Math.ceil(f.pasteBytes / 1024)} KB)` : cwdName(f.path)).join(", ")}
+      </Text>}
+      {latestPaste && <Text dimColor wrap="truncate-end">Alt+V insert last paste · /paste remove</Text>}
       {ready && (
         <Box display={overlay || perm || question ? "none" : "flex"} flexDirection="column" marginTop={1}>
           <PromptComposer
@@ -367,7 +391,11 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
             onEditPrompt={editDraft}
             onToolOutput={openToolOutput}
             onPasteImage={() => attempt(async () => { const a = await clipboardImage(dataDir); if (a) addAttachment(a); else say("No image on the clipboard.", "dim"); })}
-            onPasteText={(t) => { const a = droppedImage(t); if (a) addAttachment(a); return !!a; }}
+            onPasteText={handlePaste}
+            canSendEmpty={!!latestPaste}
+            onInlinePaste={latestPaste ? () => {
+              try { return removePaste(true); } catch (e) { say(errText(e), "error"); return undefined; }
+            } : undefined}
             findFiles={findFiles}
             insert={insert}
             onExit={() => exit()}

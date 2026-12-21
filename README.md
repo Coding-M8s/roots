@@ -265,6 +265,8 @@ In this mode, Roots refuses all permission requests. Do one of these:
 - To get a question for each request, add `--allow-permissions`.
 - To let the agent change project files, add `--access edits`.
 
+Pastes of 32 KB or more become text attachments. Press Alt+V to put the last paste back in the prompt, or use `/paste remove` to detach it.
+
 Press Ctrl+X to edit your prompt in `$VISUAL` or `$EDITOR`. Save and close the editor to return to Roots. Press Enter when you are ready to send.
 
 Use `/tools all`, `/tools failed` or `/tools none` to choose which tool calls Roots shows. Press Ctrl+O to open recent saved tool output. Use the arrow keys to scroll or choose another call.
