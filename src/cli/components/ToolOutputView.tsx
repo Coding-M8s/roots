@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
+import { useShortcuts } from "../keyBindings.ts";
 import type { SavedToolOutput } from "../toolDisplay.ts";
 
 const segmenter = new Intl.Segmenter();
@@ -27,6 +28,7 @@ function wrapOutput(text: string, width: number): string[] {
 export function ToolOutputView({
   outputs, isActive, onClose,
 }: { outputs: SavedToolOutput[]; isActive: boolean; onClose: () => void }) {
+  const shortcuts = useShortcuts("output");
   const { columns, rows: height } = useWindowSize();
   const [call, setCall] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -37,15 +39,16 @@ export function ToolOutputView({
   const start = Math.min(offset, last);
   const move = (delta: number) => setOffset(Math.max(0, Math.min(last, start + delta)));
   useInput((input, key) => {
-    if (key.escape || input === "q" || (key.ctrl && input === "c")) onClose();
-    else if (key.upArrow) move(-1);
-    else if (key.downArrow) move(1);
-    else if (key.pageUp) move(-page);
-    else if (key.pageDown) move(page);
-    else if (key.home) setOffset(0);
-    else if (key.end) setOffset(last);
-    else if (key.leftArrow || key.rightArrow) {
-      setCall((i) => Math.max(0, Math.min(outputs.length - 1, i + (key.rightArrow ? 1 : -1))));
+    const action = shortcuts.action(input, key);
+    if (action === "close") onClose();
+    else if (action === "previous") move(-1);
+    else if (action === "next") move(1);
+    else if (action === "page-up") move(-page);
+    else if (action === "page-down") move(page);
+    else if (action === "first") setOffset(0);
+    else if (action === "last") setOffset(last);
+    else if (action === "newer-call" || action === "older-call") {
+      setCall((i) => Math.max(0, Math.min(outputs.length - 1, i + (action === "older-call" ? 1 : -1))));
       setOffset(0);
     }
   }, { isActive });

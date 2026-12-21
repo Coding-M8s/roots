@@ -265,6 +265,8 @@ In this mode, Roots refuses all permission requests. Do one of these:
 - To get a question for each request, add `--allow-permissions`.
 - To let the agent change project files, add `--access edits`.
 
+Use `/keys` to see your shortcuts. To change one, type `/keys edit-prompt Alt+E`. Use `/keys edit-prompt default` to reset it. Stop, exit and permission keys stay fixed.
+
 Pastes of 32 KB or more become text attachments. Press Alt+V to put the last paste back in the prompt, or use `/paste remove` to detach it.
 
 Press Ctrl+X to edit your prompt in `$VISUAL` or `$EDITOR`. Save and close the editor to return to Roots. Press Enter when you are ready to send.

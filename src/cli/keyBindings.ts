@@ -20,7 +20,7 @@ const map = {
     "store-draft": { keys: ["ctrl+s"], label: "Store or restore a draft", editable: true },
     "paste-image": { keys: ["ctrl+v"], label: "Attach a clipboard image", editable: true },
     "insert-paste": { keys: ["alt+v"], label: "Insert the last text attachment or attach a clipboard image", editable: true },
-    complete: { keys: ["tab"], label: "Complete a command or file name" },
+    complete: { keys: ["tab", "shift+tab"], label: "Complete a command or file name" },
     previous: { keys: ["up"], label: "Move up or show an older prompt" },
     next: { keys: ["down"], label: "Move down or show a newer prompt" },
     left: { keys: ["left"], label: "Move left" },
@@ -34,21 +34,21 @@ const map = {
   },
   picker: {
     previous: { keys: ["up", "ctrl+p"], label: "Previous item" },
-    next: { keys: ["down", "tab", "ctrl+n"], label: "Next item" },
+    next: { keys: ["down", "tab", "shift+tab", "ctrl+n"], label: "Next item" },
     accept: { keys: ["enter"], label: "Choose the item" },
     close: { keys: ["esc", "ctrl+c"], label: "Close the picker" },
     backspace: { keys: ["backspace", "delete"], label: "Erase a filter character" },
   },
   permission: {
     previous: { keys: ["up", "k"], label: "Previous option" },
-    next: { keys: ["down", "j", "tab"], label: "Next option" },
+    next: { keys: ["down", "j", "tab", "shift+tab"], label: "Next option" },
     option: { keys: ["digit"], label: "Highlight an option by number" },
     accept: { keys: ["enter"], label: "Answer with the highlighted option" },
     close: { keys: ["esc"], label: "Deny or cancel" },
   },
   question: {
     previous: { keys: ["up"], label: "Previous answer" },
-    next: { keys: ["down", "tab"], label: "Next answer" },
+    next: { keys: ["down", "tab", "shift+tab"], label: "Next answer" },
     option: { keys: ["digit"], label: "Highlight an answer by number" },
     toggle: { keys: ["space"], label: "Tick a multi-choice answer" },
     accept: { keys: ["enter"], label: "Confirm the answer" },
@@ -64,7 +64,7 @@ const map = {
     next: { keys: ["down", "j"], label: "Scroll down" },
     "page-up": { keys: ["pageup", "ctrl+b"], label: "Go up a page" },
     "page-down": { keys: ["pagedown", "space"], label: "Go down a page" },
-    "next-file": { keys: ["n", "tab"], label: "Next file" },
+    "next-file": { keys: ["n", "tab", "shift+tab"], label: "Next file" },
     "previous-file": { keys: ["p"], label: "Previous file" },
     first: { keys: ["g", "home"], label: "First row" },
     last: { keys: ["shift+g", "end"], label: "Last row" },
@@ -140,7 +140,7 @@ export function readBindings(value: unknown): KeyBindings {
 
 export function changeBinding(bindings: KeyBindings, action: string, key: string): KeyBindings {
   const shortcut = Object.hasOwn(shortcuts.composer, action) ? shortcuts.composer[action] : undefined;
-  if (!shortcut) throw new Error(`Unknown shortcut "${action}". Use /keys to see the list.`);
+  if (!shortcut) throw new Error("Unknown shortcut. Use /keys to see the list.");
   if (!shortcut.editable) throw new Error("That shortcut is fixed.");
   if (key !== "default" && !CHANGEABLE_KEY.test(key)) throw new Error("Use Ctrl+letter or Alt+letter, or default to reset.");
   const clash = conflict(action, key === "default" ? shortcut.keys[0]! : key, bindings);

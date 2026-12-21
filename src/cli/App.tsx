@@ -30,6 +30,7 @@ import { TranscriptStore, type Tone } from "./transcript.ts";
 import { recentToolOutputs, toolDisplay } from "./toolDisplay.ts";
 import { ToolOutputView } from "./components/ToolOutputView.tsx";
 import { editPrompt } from "./promptEditor.ts";
+import { KEY_BINDINGS_PREF, KeyBindingsContext, keyLabel, readBindings } from "./keyBindings.ts";
 
 export interface AppProps {
   controller: RootsController;
@@ -72,6 +73,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const ctl = pool.current;
   const { state, reasoning } = useController(ctl);
   const tools = toolDisplay(ctl.config.preferences.get("toolDisplay"));
+  const bindings = readBindings(ctl.config.preferences.get(KEY_BINDINGS_PREF));
   const store = useRef<TranscriptStore>(new TranscriptStore({ imagePrinted })).current;
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [ready, setReady] = useState(false);
@@ -229,7 +231,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const stash = (text: string): string | undefined => {
     const prefs = ctl.config.preferences;
     if (text.trim()) {
-      try { prefs.set("drafts", [...drafts(), text].slice(-100)); say("Draft stored. Ctrl+S in an empty line brings it back.", "dim"); return undefined; }
+      try { prefs.set("drafts", [...drafts(), text].slice(-100)); say(`Draft stored. ${keyLabel("composer", "store-draft", bindings)} in an empty line brings it back.`, "dim"); return undefined; }
       catch { say("This draft looks like it contains a secret, so it was not stored.", "error"); return text; }
     }
     const l = drafts();
@@ -343,7 +345,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     overlayEl = <ConfirmPrompt message={o.message} onAnswer={(yes) => { close(); if (yes) attempt(() => o.onYes()); else say("Cancelled.", "dim"); }} />;
   }
 
-  return (
+  const content = (
     <Box flexDirection="column">
       <Transcript items={store.items} epoch={store.epoch} />
       {turn && <ActiveStreamingResponse turn={turn} reasoning={reasoning} tools={tools} />}
@@ -377,7 +379,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
       {files.length > 0 && <Text dimColor wrap="truncate-end">
         Attached: {files.map((f) => "pasteBytes" in f ? `Pasted text (${Math.ceil(f.pasteBytes / 1024)} KB)` : cwdName(f.path)).join(", ")}
       </Text>}
-      {latestPaste && <Text dimColor wrap="truncate-end">Alt+V insert last paste · /paste remove</Text>}
+      {latestPaste && <Text dimColor wrap="truncate-end">{keyLabel("composer", "insert-paste", bindings)} insert last paste · /paste remove</Text>}
       {ready && (
         <Box display={overlay || perm || question ? "none" : "flex"} flexDirection="column" marginTop={1}>
           <PromptComposer
@@ -424,4 +426,5 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
       )}
     </Box>
   );
+  return <KeyBindingsContext.Provider value={bindings}>{content}</KeyBindingsContext.Provider>;
 }
