@@ -223,13 +223,13 @@ When you quit Roots, the work in all conversations stops. Your messages are save
 |---|---|
 | See the changes. Press `c` on a line to write a comment for the agent | `/diff` |
 | See only the last turn, or the full branch | `/diff turn` or `/diff branch` |
-
-In `/diff`, press `/` to search across files. Use `[` and `]` for the previous and next match. Press `w` to hide or show whitespace-only changes.
 | Commit all changes | `/commit Add a login page` |
 | Push the branch | `/push` |
 | Open a pull request | `/pr create` |
 | Let the agent repair failed checks and answer reviews | `/pr watch` |
 | Start work on an issue | `/issue 42` |
+
+In `/diff`, press `/` to search across files. Use `[` and `]` for the previous and next match. Press `w` to hide or show whitespace-only changes.
 
 Roots shows you what will occur and asks before each commit, push, pull request and merge. Pull requests and issues need the [GitHub CLI](https://cli.github.com) (`gh`) or the GitLab CLI (`glab`).
 
