@@ -1,6 +1,7 @@
 import React, { useEffect, useReducer, useRef } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import { theme } from "../theme.ts";
+import { printable } from "../format.ts";
 import { filterCommands } from "../slash.ts";
 import { SlashCommandMenu } from "./SlashCommandMenu.tsx";
 
@@ -21,6 +22,8 @@ export interface ComposerProps {
   onStash?: (text: string) => string | undefined;
   /** Ctrl+O opens recent tool output. */
   onToolOutput?: () => void;
+  /** Ctrl+X opens the prompt in an external editor. */
+  onEditPrompt?: (text: string) => Promise<string | undefined>;
   /** Ctrl+V / Alt+V: attach an image from the clipboard. */
   onPasteImage?: () => void;
   /** Pasted text; return true when it was handled (e.g. a dropped image). */
@@ -35,10 +38,11 @@ const MAX_LINES = 10;
 
 interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
 
-export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onEditPrompt, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const editing = useRef(false);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const set = (v: string, c = v.length) => { b.v = v; b.c = Math.max(0, Math.min(c, v.length)); b.menu = 0; b.menuOff = false; b.armed = false; bump(); };
@@ -76,6 +80,14 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
   };
 
   useInput((input, key) => {
+    if (editing.current) return;
+    if (key.ctrl && input === "x" && onEditPrompt) {
+      editing.current = true;
+      void onEditPrompt(b.v).then((saved) => {
+        if (saved !== undefined) set(saved);
+      }).finally(() => { editing.current = false; });
+      return;
+    }
     // --- exit / interrupt -------------------------------------------------
     if (key.ctrl && input === "c") {
       if (b.v) { set(""); return; }
@@ -175,7 +187,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
   }, { isActive: active });
 
   // Bracketed paste arrives as one string; keep it verbatim.
-  usePaste((text) => { if (onPasteText?.(text)) return; insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
+  usePaste((text) => { if (editing.current || onPasteText?.(text)) return; insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
 
   // --- render ---------------------------------------------------------------
   const { row, col, rows } = lineInfo();
@@ -197,11 +209,11 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
               <Text color={theme().leaf}>{prefix}</Text>
               {hasCursor ? (
                 <>
-                  {ln.slice(0, col)}
-                  <Text inverse>{ln[col] ?? " "}</Text>
-                  {ln.slice(col + 1)}
+                  {printable(ln.slice(0, col))}
+                  <Text inverse>{printable(ln[col] ?? " ")}</Text>
+                  {printable(ln.slice(col + 1))}
                 </>
-              ) : ln}
+              ) : printable(ln)}
               {r === 0 && !b.v ? <Text dimColor> {busy ? "Type your next message: Enter queues it, Ctrl+T sends it now" : "Ask anything, or type / for commands"}</Text> : null}
             </Text>
           );
