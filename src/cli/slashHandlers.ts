@@ -2,7 +2,7 @@
 import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
-import { toolDisplay } from "./toolDisplay.ts";
+import { toolDisplay, type SavedToolOutput } from "./toolDisplay.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
 import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
@@ -23,6 +23,7 @@ export type Overlay =
   | { kind: "login" }
   | { kind: "resume" }
   | { kind: "auth"; instanceId: string }
+  | { kind: "tool-output"; outputs: SavedToolOutput[] }
   | { kind: "diff"; title: string; diff: DiffResult }
   | { kind: "pick"; title: string; subtitle?: string; items: PickerItem[]; onPick: (id: string) => unknown }
   | { kind: "confirm"; message: string; onYes: () => void | Promise<void> };
@@ -53,6 +54,7 @@ export const HELP_TEXT = [
   "Keys",
   "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
   "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
+  "  Ctrl+O opens saved output from recent tools",
   "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
   "  Up/Down history · Ctrl+C clear input, twice to exit",
   "  //name sends the agent's own command /name",

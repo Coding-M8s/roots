@@ -19,6 +19,8 @@ export interface ComposerProps {
   onSteer?: (text: string) => void;
   /** Ctrl+S: store the draft, or (with nothing typed) get the last stored one back. */
   onStash?: (text: string) => string | undefined;
+  /** Ctrl+O opens recent tool output. */
+  onToolOutput?: () => void;
   /** Ctrl+V / Alt+V: attach an image from the clipboard. */
   onPasteImage?: () => void;
   /** Pasted text; return true when it was handled (e.g. a dropped image). */
@@ -33,7 +35,7 @@ const MAX_LINES = 10;
 
 interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
 
-export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -86,6 +88,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
     }
     if (key.ctrl && input === "d") { if (!b.v) onExit(); return; }
     if (key.ctrl && input === "t") { const t = b.v.trim(); if (t && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
+    if (key.ctrl && input === "o") { onToolOutput?.(); return; }
     if (key.ctrl && input === "s") { if (onStash) { const back = onStash(b.v); set(back ?? ""); } return; }
     if ((key.ctrl || key.meta) && input === "v") { onPasteImage?.(); return; }
     if (key.escape) {

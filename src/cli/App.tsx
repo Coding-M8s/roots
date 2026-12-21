@@ -27,7 +27,8 @@ import { LoginPicker } from "./components/LoginPicker.tsx";
 import { signInAgent } from "./login.ts";
 import { PROBE_FRESH_MS, authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
-import { toolDisplay } from "./toolDisplay.ts";
+import { recentToolOutputs, toolDisplay } from "./toolDisplay.ts";
+import { ToolOutputView } from "./components/ToolOutputView.tsx";
 
 export interface AppProps {
   controller: RootsController;
@@ -219,6 +220,12 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const perm = turn?.permission;
   const question = perm ? undefined : turn?.questions[0];
   const agent = findAgent(state, sess?.activeInstanceId);
+  const openToolOutput = () => {
+    if (!sess) return;
+    const outputs = recentToolOutputs(ctl.getState().messages, ctl.repos.events.list(sess.id));
+    if (!outputs.length) return say("No recent tool calls.", "dim");
+    setOverlay({ kind: "tool-output", outputs });
+  };
   const close = () => setOverlay(undefined);
 
   const doSwitch = async (agentId: string, modelId?: string) => {
@@ -287,6 +294,8 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   } else if (overlay?.kind === "pick") {
     const o = overlay;
     overlayEl = <Picker key={o.title} filter title={o.title} subtitle={o.subtitle} items={o.items} onCancel={close} onSelect={(it) => { close(); attempt(() => o.onPick(it.id)); }} />;
+  } else if (overlay?.kind === "tool-output") {
+    overlayEl = <ToolOutputView outputs={overlay.outputs} isActive={!perm && !question} onClose={close} />;
   } else if (overlay?.kind === "diff") {
     overlayEl = <DiffView title={overlay.title} diff={overlay.diff} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
   } else if (overlay?.kind === "auth") {
@@ -322,7 +331,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         />
       )}
       {question && (
-        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
+        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay || overlay.kind === "tool-output"} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
       )}
       {overlayEl}
       {run && (
@@ -349,6 +358,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
             onInterrupt={() => { if (run && !state.busy) run.abort.abort(); else void ctl.cancel(); }}
             onSteer={steer}
             onStash={stash}
+            onToolOutput={openToolOutput}
             onPasteImage={() => attempt(async () => { const a = await clipboardImage(dataDir); if (a) addAttachment(a); else say("No image on the clipboard.", "dim"); })}
             onPasteText={(t) => { const a = droppedImage(t); if (a) addAttachment(a); return !!a; }}
             findFiles={findFiles}
