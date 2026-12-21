@@ -519,6 +519,39 @@ describe("codex access, steer, questions, attachments, usage", () => {
     expect(turns[1]).toMatchObject({ approvalPolicy: "never", approvalsReviewer: "user", sandboxPolicy: { type: "dangerFullAccess" } });
   });
 
+  test("planning locks access and denies approval requests on a separate thread", async () => {
+    let readonly = true;
+    const srv = fakeCodexServer((msg, s) => {
+      if (msg.method === "account/read") return { account: { type: "apiKey" } };
+      if (msg.method === "thread/start") return {
+        thread: { id: "plan-thread" }, approvalPolicy: "never", sandbox: { type: readonly ? "readOnly" : "workspaceWrite", networkAccess: false },
+      };
+      if (msg.method === "config/read") return { config: { mcp_servers: { fixture: { command: "test" } } } };
+      if (msg.method === "mcpServerStatus/list") return { data: [], nextCursor: null };
+      if (msg.method === "turn/start") {
+        s.send({ method: "item/commandExecution/requestApproval", id: "write", params: { threadId: "plan-thread", command: "touch marker" } });
+        return { turn: { id: "tu1" } };
+      }
+      if (msg.id === "write" && !msg.method) s.send({ method: "turn/completed", params: T("plan-thread") });
+      return {};
+    });
+    const ad = await adapter(srv);
+    try {
+      const evs = await run(ad, { plan: true, access: "full" });
+      expect(evs.at(-1)?.type).toBe("turn.completed");
+      expect(evs.some((e) => e.type === "permission.requested")).toBe(false);
+      expect(srv.received.find((m) => m.id === "write")?.result).toEqual({ decision: "decline" });
+      expect(srv.received.find((m) => m.method === "thread/start")?.params).toMatchObject({ ephemeral: true, sandbox: "read-only", approvalPolicy: "never", config: { mcp_servers: { fixture: { enabled: false } } } });
+      expect(turnOf(srv)).toMatchObject({ threadId: "plan-thread", sandboxPolicy: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" });
+      readonly = false;
+      const refused = await run(ad, { plan: true, access: "full" });
+      expect(refused.at(-1)?.type).toBe("execution.error");
+      expect(srv.received.filter((m) => m.method === "turn/start")).toHaveLength(1);
+    } finally {
+      await ad.dispose();
+    }
+  });
+
   test("capabilities", async () => {
     const ad = await adapter(server());
     expect(await ad.getCapabilities()).toMatchObject({ images: true, steer: true, compact: true, accessEnforcedBy: "agent", accessLevels: ["ask", "edits", "auto", "full"] });

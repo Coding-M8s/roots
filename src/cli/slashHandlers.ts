@@ -183,6 +183,35 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       });
       return;
     }
+    case "plan": {
+      if (!(await ctl.supportsPlan())) return ctx.say("This agent does not support plan mode.", "dim");
+      if (p.arg === "stop") {
+        await ctl.stopPlan();
+        return ctx.say("Planning stopped.", "dim");
+      }
+      if (p.arg === "accept") { await ctl.acceptPlan(); return; }
+      if (p.arg) {
+        await ctl.draftPlan(p.arg);
+        if (ctl.getState().plan?.text) ctx.say("Type feedback to revise the plan, or use /plan to review it.", "dim");
+        return;
+      }
+      if (!ctl.getState().plan?.text) { ctx.compose("/plan "); return; }
+      ctx.open({
+        kind: "pick",
+        title: "Plan",
+        items: [
+          { id: "accept", label: "Accept and start work" },
+          { id: "revise", label: "Send feedback" },
+          { id: "stop", label: "Stop planning" },
+        ],
+        onPick: async (choice) => {
+          if (choice === "accept") await ctl.acceptPlan();
+          else if (choice === "revise") ctx.compose("/plan ");
+          else { await ctl.stopPlan(); ctx.say("Planning stopped.", "dim"); }
+        },
+      });
+      return;
+    }
     case "new": await ctx.pool.newSession(sess?.homePath ?? sess?.projectPath ?? ctx.cwd); return;
     case "resume": {
       if (!p.arg) { openPicker(ctx, {}); return; }

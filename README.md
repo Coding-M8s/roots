@@ -265,6 +265,8 @@ In this mode, Roots refuses all permission requests. Do one of these:
 - To get a question for each request, add `--allow-permissions`.
 - To let the agent change project files, add `--access edits`.
 
+Use `/plan <prompt>` with Claude or Codex to draft a plan without changing files. Send feedback to revise it. Use `/plan` to accept or stop. Accept starts work at your current access level.
+
 Use `/effort` to pick a level for the current model. Roots remembers it for that agent and model. Use `/effort default` to reset it. For `roots run`, pass `--effort <level>`.
 
 Other options: `--worktree`, `--attach <file>`, `--json` (events for scripts) and `--quiet`.

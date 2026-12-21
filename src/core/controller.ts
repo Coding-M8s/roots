@@ -24,6 +24,7 @@ export interface SendOptions {
   attachments?: Attachment[];
   /** One of the agent's own slash commands: sent verbatim, without conversation history. */
   raw?: boolean;
+  plan?: boolean;
 }
 export interface QueuedPrompt extends SendOptions { id: string; text: string }
 /** Keeps an agent working: after each finished turn Roots asks it to continue, up to `left` more times. */
@@ -88,6 +89,7 @@ export interface ControllerState {
   /** The queue waits for the user (after a cancel or an error). */
   queuePaused: boolean;
   goal?: Goal;
+  plan?: { task: string; text?: string };
   /** Tokens in the model's context after the last turn. */
   context?: { tokens: number; window?: number };
   /** Last user-visible error (blocked agent, not signed in, ...). Cleared on next successful action. */
@@ -162,6 +164,7 @@ export class RootsController {
   private eventSeq = 0;
   private liveSessions = new Map<string, AgentSession>(); // `${rootsSessionId}:${instanceId}`
   private turnCtl?: AbortController;
+  private planning = false;
   private turnDone?: Promise<void>;
   private turnInstanceId?: string;
   /** Pending config-change work (adapter eviction); send/switchAgent wait for it. */
@@ -397,6 +400,7 @@ export class RootsController {
     this.state.activeTurn = undefined;
     this.state.error = undefined;
     this.state.goal = undefined;
+    this.state.plan = undefined;
     this.state.context = this.contexts.get(`${row.id}:${row.activeInstanceId}`);
     this.state.queue = this.loadQueue(row.id);
     this.state.queuePaused = this.state.queue.length > 0; // left over from an earlier run: wait for the user
@@ -629,6 +633,7 @@ export class RootsController {
     this.config.lastInstanceId = instanceId;
     if (model) this.config.setLastModel(instanceId, model);
     this.state.session = { ...sess, activeInstanceId: instanceId, activeModelId: model, previousInstanceId: prev };
+    if (prev !== instanceId) this.state.plan = undefined;
     this.state.context = this.contexts.get(`${sess.id}:${instanceId}`);
     this.state.error = undefined;
     this.warmActive();
@@ -737,8 +742,55 @@ export class RootsController {
     if (id) try { this.config.preferences.set(`queue:${id}`, this.state.queue); } catch { try { this.config.preferences.set(`queue:${id}`, []); } catch { /* ignore */ } }
     this.notify();
   }
+  async supportsPlan(): Promise<boolean> {
+    const id = this.state.session?.activeInstanceId;
+    return !!id && !!(await this.deps.adapters.get(id).getCapabilities()).plan;
+  }
+
+  async draftPlan(prompt: string): Promise<void> {
+    if (this.state.busy || this.draining) throw new Error("Wait until the current turn ends.");
+    const session = this.state.session;
+    if (!(await this.supportsPlan())) throw new Error("This agent does not support plan mode.");
+    if (this.state.busy || this.state.session !== session) throw new Error("The session changed. Try again.");
+    const plan = this.state.plan ?? { task: prompt };
+    this.state.plan = plan;
+    try {
+      await this.send(prompt, { plan: true });
+    } finally {
+      if (this.state.plan === plan && !plan.text) {
+        this.state.plan = undefined;
+        this.notify();
+      }
+    }
+  }
+
+  async acceptPlan(): Promise<void> {
+    if (this.state.busy || this.draining) throw new Error("Wait until the current turn ends.");
+    const plan = this.state.plan;
+    if (!plan?.text) throw new Error("There is no plan to accept.");
+    this.state.plan = undefined;
+    await this.submit(`Carry out this approved plan.
+
+Task: ${plan.task}
+
+Plan:
+${plan.text}`);
+  }
+
+  async stopPlan(): Promise<void> {
+    if (!this.state.plan) return;
+    if (this.planning) await this.cancel();
+    this.state.plan = undefined;
+    this.notify();
+  }
+
   /** Send now, or queue while a turn runs. Resolves when this prompt's turn ended, or at once when queued. */
   async submit(text: string, opts: SendOptions = {}): Promise<"sent" | "queued"> {
+    if (this.state.plan && !opts.plan) {
+      if (opts.raw) throw new Error("Accept or stop the plan before running an agent command.");
+      await this.draftPlan(text);
+      return "sent";
+    }
     if (this.state.busy || this.draining) {
       this.state.queue.push({ id: crypto.randomUUID(), text, ...opts });
       this.saveQueue();
@@ -773,6 +825,7 @@ export class RootsController {
     } finally { this.draining = false; }
   }
   resumeQueue(): Promise<void> {
+    if (this.state.plan) throw new Error("Accept or stop the plan before running the queue.");
     this.state.queuePaused = false;
     this.lastTerminal = "turn.completed";
     return this.drain();
@@ -788,6 +841,7 @@ export class RootsController {
   async steer(text: string, attachments?: Attachment[]): Promise<"steered" | "queued" | "sent"> {
     const turn = this.state.activeTurn;
     const native = this.activeSession;
+    if (this.state.plan) return this.submit(text, { attachments });
     if (!this.state.busy) return this.submit(text, { attachments });
     if (turn && native) {
       const adapter = this.deps.adapters.get(turn.instanceId);
@@ -839,6 +893,7 @@ export class RootsController {
     // The abort controller exists from the very first moment, so cancel() works during the pre-flight awaits.
     const ctl = new AbortController();
     this.turnCtl = ctl;
+    this.planning = opts.plan === true;
     this.turnInstanceId = instanceId;
     this.state.busy = true;
     this.state.error = undefined;
@@ -846,6 +901,7 @@ export class RootsController {
     this.turnDone = done.then(() => {}, () => {});
     try { await done; } finally {
       if (this.turnCtl === ctl) {
+        this.planning = false;
         this.state.busy = false; this.state.activeTurn = undefined;
         this.turnDone = undefined; this.turnCtl = undefined; this.turnInstanceId = undefined; this.activeSession = undefined;
         this.notify();
@@ -861,6 +917,8 @@ export class RootsController {
   private async runTurn(sess: SessionView, instanceId: string, prompt: string, ctl: AbortController, configWait: Promise<void>, sendOpts: SendOptions) {
     const signal = ctl.signal;
     const turnId = crypto.randomUUID();
+    const plan = sendOpts.plan === true;
+    const draft = this.state.plan;
     const cancelledEarly = () => { this.synth({ type: "execution.cancelled" }, turnId); this.notify(); };
     const startTitle = () => {
       if (sess.title === "New session") {
@@ -894,11 +952,19 @@ export class RootsController {
 
     // The checkpoint runs while the session starts. The prompt is only sent after it is done.
     const snapshot = (label: string) => withTimeout(Promise.resolve(this.deps.checkpoint?.(sess.projectPath, sess.id, label)), CHECKPOINT_TIMEOUT_MS).catch(() => undefined);
-    const beforeP = snapshot(`${turnId}-before`);
+    const beforeP = plan ? Promise.resolve(undefined) : snapshot(`${turnId}-before`);
 
     // 2. Native session.
     let nativeInfo: Awaited<ReturnType<RootsController["ensureNative"]>>;
-    try { nativeInfo = await this.ensureNative(adapter, sess, inst); } catch (e) {
+    try {
+      if (plan) {
+        if (!(await adapter.getCapabilities()).plan) return this.fail("This agent does not support plan mode.", turnId);
+        nativeInfo = {
+          native: { rootsSessionId: sess.id, instanceId, nativeSessionId: "", cwd: sess.projectPath, modelId: sess.activeModelId ?? undefined },
+          isNew: true,
+        };
+      } else nativeInfo = await this.ensureNative(adapter, sess, inst);
+    } catch (e) {
       if (signal.aborted) return cancelledEarly();
       return this.fail(`Could not start ${inst.displayName} session: ${errMsg(e)}`, turnId);
     }
@@ -921,7 +987,9 @@ export class RootsController {
     let handoffId: string | undefined;
     let handoffContext: string | undefined;
     let handoffOwed = false;
-    if (sendOpts.raw && this.handoff.build({ ...base, gitSummary: "" })) {
+    if (plan) {
+      handoffContext = this.handoff.build({ ...base, gitSummary: "" })?.content;
+    } else if (sendOpts.raw && this.handoff.build({ ...base, gitSummary: "" })) {
       // An agent's own command must stand alone. The history goes with the next normal message instead.
       handoffOwed = true;
       this.system(`${inst.displayName} has not seen this conversation yet. It gets it with your next normal message.`, { code: "handoff_owed" }, turnId);
@@ -946,8 +1014,8 @@ export class RootsController {
 
     // 4. Access level: what the user chose, or asking when this agent cannot enforce that level.
     const caps = await adapter.getCapabilities();
-    const access: AccessLevel = (caps.accessLevels ?? ["ask"]).includes(sess.access) ? sess.access : "ask";
-    if (access !== sess.access) this.system(`${inst.displayName} has no "${sess.access}" access level. It asks before each action.`, { code: "access_fallback" }, turnId);
+    const access: AccessLevel = !plan && (caps.accessLevels ?? ["ask"]).includes(sess.access) ? sess.access : "ask";
+    if (!plan && access !== sess.access) this.system(`${inst.displayName} has no "${sess.access}" access level. It asks before each action.`, { code: "access_fallback" }, turnId);
     const before = await beforeP; // the agent has not been sent anything yet, so this is the state before it edits
     if (signal.aborted) return cancelledEarly();
 
@@ -974,7 +1042,17 @@ export class RootsController {
     let sessionGone = false;
     let lastPersist = 0;
     let persistedNativeId = native.nativeSessionId;
-    const it = adapter.execute(native, { turnId, prompt, handoffContext, access, effort, ...(files.length ? { attachments: files } : {}), ...(sendOpts.raw ? { rawCommand: true } : {}) }, signal)[Symbol.asyncIterator]();
+    const agentPrompt = plan
+      ? `Return a plan after read-only inspection. Do not carry it out.
+
+${draft?.text ? `Task: ${draft.task}
+
+Previous plan:
+${draft.text}
+
+Feedback: ${prompt}` : prompt}`
+      : prompt;
+    const it = adapter.execute(native, { turnId, prompt: agentPrompt, handoffContext, access, effort, ...(plan ? { plan } : {}), ...(files.length ? { attachments: files } : {}), ...(sendOpts.raw ? { rawCommand: true } : {}) }, signal)[Symbol.asyncIterator]();
     // If the adapter ignores the abort entirely, stop waiting for it after the cancel timeout.
     const cancelMs = this.deps.cancelTimeoutMs ?? CANCEL_TIMEOUT_MS;
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -999,7 +1077,7 @@ export class RootsController {
             segments.set(e.messageId, (segments.get(e.messageId) ?? "") + e.text);
             rebuild();
             if (Date.now() - lastPersist > PERSIST_INTERVAL_MS) { lastPersist = Date.now(); this.repos.messages.update(assistant.id, { content: turn.text }); }
-            if (native.nativeSessionId !== persistedNativeId) { persistedNativeId = native.nativeSessionId; this.persistNative(sess.id, inst, native); }
+            if (!plan && native.nativeSessionId !== persistedNativeId) { persistedNativeId = native.nativeSessionId; this.persistNative(sess.id, inst, native); }
             this.notifyThrottled();
             continue;
           case "message.completed":
@@ -1022,6 +1100,12 @@ export class RootsController {
             break;
           }
           case "permission.requested": {
+            if (plan) {
+              const deny = e.options.find((option) => option.decision === "deny");
+              if (deny) await adapter.respondToPermission?.(e.requestId, deny.id).catch(() => {});
+              else await adapter.cancelPermission?.(e.requestId).catch(() => {});
+              break;
+            }
             this.permissions.track(adapter, e);
             // Read the level now, not at turn start: lowering it must take effect at once.
             const level = this.state.session?.id === sess.id ? this.state.session.access : access;
@@ -1057,7 +1141,7 @@ export class RootsController {
             if (e.sessionGone) sessionGone = true;
             break;
         }
-        if (native.nativeSessionId !== persistedNativeId) { persistedNativeId = native.nativeSessionId; this.persistNative(sess.id, inst, native); }
+        if (!plan && native.nativeSessionId !== persistedNativeId) { persistedNativeId = native.nativeSessionId; this.persistNative(sess.id, inst, native); }
         this.notify();
         if (terminal) { void Promise.resolve(it.return?.(undefined)).catch(() => {}); break; } // ignore anything after the first terminal event
       }
@@ -1077,19 +1161,22 @@ export class RootsController {
     await withTimeout(this.permissions.cancelAll(), DISPOSE_TIMEOUT_MS);
     await this.dismissQuestions(turn);
     this.syncPermissions(turn);
-    if (sessionGone) {
+    if (!plan && sessionGone) {
       // The agent no longer has this session: forget it so the next send starts a new one with a full handoff.
       this.dropLive(instanceId, sess.id);
       this.repos.native.delete(sess.id, instanceId);
-    } else this.persistNative(sess.id, inst, native);
+    } else if (!plan) this.persistNative(sess.id, inst, native);
     const after = before ? await snapshot(`${turnId}-after`) : undefined;
     this.repos.messages.update(assistant.id, {
       content: turn.text, ...(after ? { meta: { before, after } } : {}), status: terminal === "turn.completed" ? "complete" : terminal === "execution.error" ? "error" : "interrupted",
     });
-    if (terminal === "turn.completed" && !handoffOwed) {
+    if (!plan && terminal === "turn.completed" && !handoffOwed) {
       this.repos.native.setHandoffSeq(sess.id, instanceId, this.repos.messages.latestSeq(sess.id));
     } else if (terminal === "execution.error" && handoffId) {
       this.repos.handoffs.markFailed(handoffId, terminalError ?? "adapter error");
+    }
+    if (plan && draft && this.state.plan === draft && terminal === "turn.completed" && turn.text.trim()) {
+      this.state.plan = { ...draft, text: turn.text };
     }
     this.lastTerminal = terminal;
     this.repos.sessions.touch(sess.id);

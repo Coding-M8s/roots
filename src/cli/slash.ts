@@ -14,6 +14,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "login", description: "Sign in to an agent, and see who each agent is signed in as" },
   { name: "model", args: "[id]", description: "Pick a model from every agent's list, or set one by id" },
   { name: "models", description: "Pick a model of the current agent" },
+  { name: "plan", args: "[prompt]", description: "Draft a read-only plan, then review or accept it" },
   { name: "effort", args: "[level]", description: "Pick an effort level, or use default to reset" },
   { name: "access", args: "[level]", description: "What the agent may do without asking: ask, edits, auto, full" },
 
