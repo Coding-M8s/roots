@@ -1,4 +1,3 @@
-import { tmpdir } from "node:os";
 /**
  * Claude Code adapter over @anthropic-ai/claude-agent-sdk (runs the unmodified official `claude` binary).
  *
@@ -83,6 +82,7 @@ const MAX_OUT = 4000;
 export interface ClaudeQuery extends AsyncIterable<any> {
   interrupt?(): Promise<void>;
   setModel?(model?: string): Promise<void>;
+  supportedModels?(): Promise<{ value: string; displayName?: string; description?: string }[]>;
   close?(): void;
 }
 export type ClaudeQueryFn = (params: { prompt: string | AsyncIterable<any>; options?: Record<string, any> }) => ClaudeQuery;
@@ -422,48 +422,19 @@ export class ClaudeAdapter implements AgentAdapter {
     return { ...base, ready: true, detail: `Claude Code login found${st.method ? ` (${st.method})` : ""}; Roots only starts the official binary`, account };
   }
 
-  /** Static aliases: spawning the CLI just to list models is not worth it. Not a universal availability claim. */
   private modelCache?: ModelInfo[];
 
-  /**
-   * Claude Code's own model list (the one its /model shows), read from the SDK. It starts the official
-   * binary but sends no prompt, so it costs nothing. Falls back to the aliases when that fails.
-   */
+  /** Use the running session's model list once Claude has reported its auth source. */
   async listModels(): Promise<ModelInfo[]> {
-    if (this.modelCache) return this.modelCache;
-    // One process at a time: a second caller waits for the first.
-    this.modelRun ??= this.sdkModels().catch(() => undefined).finally(() => { this.modelRun = undefined; });
-    const live = await this.modelRun;
-    if (live?.length) return (this.modelCache = live);
-    return this.aliasModels();
+    return this.modelCache ?? this.aliasModels();
   }
-  private modelRun?: Promise<ModelInfo[] | undefined>;
 
-  private async sdkModels(): Promise<ModelInfo[] | undefined> {
-    const gate = checkAuthAllowed(this.o.instance);
-    if (!gate.allowed) return undefined;
-    const loginMode = gate.method.id === LOGIN_METHOD;
-    const apiKey = loginMode ? undefined : await this.o.ctx.getSecret(KEY_NAME);
-    if (!loginMode && !apiKey) return undefined;
-    const exe = this.o.queryFn ? this.candidates()[0]! : findExecutable(this.candidates());
-    if (!exe) return undefined;
-    const query = await this.getQueryFn();
-    const abort = new AbortController();
-    const idle = (async function* () { await new Promise((r) => abort.signal.addEventListener("abort", r, { once: true })); })();
-    const q: any = query({ prompt: idle as any, options: {
-      cwd: tmpdir(), abortController: abort, pathToClaudeCodeExecutable: exe, permissionMode: "default",
-      canUseTool: async () => ({ behavior: "deny", message: "Roots is only reading the model list." }),
-      env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
-      settingSources: loginMode ? ["user"] : [], ...(loginMode ? {} : { extraArgs: { bare: null } }),
-    } } as any);
-    try {
-      if (typeof q?.supportedModels !== "function") return undefined;
-      const timeout = new Promise<undefined>((r) => setTimeout(() => r(undefined), 20000).unref?.());
-      const list: any[] | undefined = await Promise.race([q.supportedModels(), timeout]);
-      return list?.filter((m) => typeof m?.value === "string").map((m) => ({
-        id: m.value, displayName: m.displayName || m.value, description: m.description || undefined, ...(m.value === "default" ? { isDefault: true } : {}),
-      }));
-    } finally { abort.abort(); }
+  private async cacheModels(q: ClaudeQuery): Promise<void> {
+    const list = await q.supportedModels?.();
+    const models = list?.filter((m) => typeof m?.value === "string").map((m) => ({
+      id: m.value, displayName: m.displayName || m.value, description: m.description || undefined, ...(m.value === "default" ? { isDefault: true } : {}),
+    }));
+    if (models?.length) this.modelCache = models;
   }
 
   private aliasModels(): ModelInfo[] {
@@ -720,6 +691,7 @@ export class ClaudeAdapter implements AgentAdapter {
             try { q.close?.(); } catch {}
             break;
           }
+          if (m?.type === "system" && m.subtype === "init") void this.cacheModels(q).catch(() => {});
           if (m?.type === "result") {
             if (r?.more) {
               // A steered message is still unanswered: wait for its result, but never forever.

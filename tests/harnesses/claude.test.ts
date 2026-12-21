@@ -359,14 +359,19 @@ describe("claude adapter", () => {
     expect((await r).behavior).toBe("deny");
   });
 
-  test("setModel stored for next turn; listModels aliases", async () => {
+  test("uses aliases until the running query reports its models", async () => {
     const cap: Captured = { closed: false };
-    const a = adapter(fakeQuery(async function* () { yield init(); yield ok; }, cap));
+    const query = fakeQuery(async function* () { yield init(); yield ok; }, cap);
+    const a = adapter((params) => Object.assign(query(params), {
+      supportedModels: async () => [{ value: "opus", displayName: "Opus" }],
+    }));
+    expect((await a.listModels()).map((m) => m.id)).toEqual(["default", "sonnet", "opus", "haiku"]);
+    expect(cap.params).toBeUndefined();
     const s = session();
     await a.setModel(s, "opus");
     await collect(a.execute(s, req, new AbortController().signal));
     expect(cap.params!.options!.model).toBe("opus");
-    expect((await a.listModels()).map((m) => m.id)).toEqual(["default", "sonnet", "opus", "haiku"]);
+    expect(await a.listModels()).toEqual([{ id: "opus", displayName: "Opus", description: undefined }]);
   });
 
   test("toolKind mapping", () => {
