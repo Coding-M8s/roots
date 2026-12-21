@@ -10,6 +10,7 @@ export interface FooterProps {
   model: string;
   /** Model id, to pick a model's own limit window. */
   modelId?: string;
+  effort?: string;
   /** Who serves the model, e.g. "Anthropic" or "OpenRouter". */
   provider?: string;
   /** Plan or billing, e.g. "Max plan". Falls back to the billing mode. */
@@ -57,7 +58,7 @@ export function StatusFooter(p: FooterProps) {
   const live = (p.limits ?? []).filter((w) => !w.resetsAt || w.resetsAt > now);
   const age = p.limitsAt ? now - p.limitsAt : 0;
   const lim = live.length ? limitsText(live, p.modelId ?? p.model) + (age > 15 * 60_000 ? ` (${ago(age)} ago)` : "") : "";
-  const top = [p.agent, p.provider ? `${p.model} (${p.provider})` : p.model, p.plan ?? billingLabel(p.billing), ...(lim ? [lim] : [])].join(" · ");
+  const top = [p.agent, p.provider ? `${p.model} (${p.provider})` : p.model, ...(p.effort ? [`effort: ${p.effort}`] : []), p.plan ?? billingLabel(p.billing), ...(lim ? [lim] : [])].join(" · ");
   const bottom = [
     ...(p.access === "full" ? ["FULL ACCESS"] : p.access ? [`access: ${p.access}`] : []),
     p.branch ? `${p.cwd} (${p.branch})` : p.cwd, p.title,

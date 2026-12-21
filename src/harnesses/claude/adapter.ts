@@ -461,7 +461,12 @@ export class ClaudeAdapter implements AgentAdapter {
       const timeout = new Promise<undefined>((r) => setTimeout(() => r(undefined), 20000).unref?.());
       const list: any[] | undefined = await Promise.race([q.supportedModels(), timeout]);
       return list?.filter((m) => typeof m?.value === "string").map((m) => ({
-        id: m.value, displayName: m.displayName || m.value, description: m.description || undefined, ...(m.value === "default" ? { isDefault: true } : {}),
+        id: m.value,
+        displayName: m.displayName || m.value,
+        description: m.description || undefined,
+        ...(m.value === "default" ? { isDefault: true } : {}),
+        ...(typeof m.resolvedModel === "string" ? { resolvedModel: m.resolvedModel } : {}),
+        ...(Array.isArray(m.supportedEffortLevels) ? { effortLevels: m.supportedEffortLevels.filter((level: unknown) => typeof level === "string") } : {}),
       }));
     } finally { abort.abort(); }
   }
@@ -643,6 +648,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...mode,
       canUseTool,
       includePartialMessages: true,
+      ...(request.effort ? { effort: request.effort } : {}),
       abortController: abort,
       pathToClaudeCodeExecutable: exe,
       env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),

@@ -27,7 +27,7 @@ export const HELP = `Roots ${pkg.version} - one terminal interface for multiple 
 
 Usage
   roots [--continue|-c] [--resume <id>] [--agent <id>] [--model <id>]
-  roots run "<prompt>" [--agent <id>] [--model <m>] [--session <id>] [--allow-permissions]
+  roots run "<prompt>" [--agent <id>] [--model <m>] [--effort <level>] [--session <id>] [--allow-permissions]
             [--access ask|edits|auto|full] [--worktree] [--attach <file>]... [--json]
   roots agents                         list agents, install/auth/billing/compliance
   roots agents add <id> --command <exe> [--args a b c | -- a b c]
@@ -397,6 +397,8 @@ export async function cmdRun(a: ParsedArgs): Promise<number> {
     if (!view) { err("No agent selected. Use --agent <id>."); return EXIT.error; }
     if (!view.allowed) { err(view.blockedReason ?? "Agent is blocked by compliance policy."); return EXIT.blocked; }
     if (view.availability && !view.availability.installed) { err(`${view.displayName} is not installed${view.availability.error ? `: ${view.availability.error}` : ""}.`); return EXIT.error; }
+    const effort = flagStr(a, "effort");
+    if (effort) info(await ctl.setEffort(effort.toLowerCase()));
     // Auth readiness is checked by the controller's gate on send (code "auth_blocked" -> exit 2).
 
     let permQueue: Promise<void> = Promise.resolve();

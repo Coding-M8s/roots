@@ -141,6 +141,9 @@ export interface ModelInfo {
   displayName: string;
   description?: string;
   isDefault?: boolean;
+  resolvedModel?: string;
+  effortLevels?: string[];
+  defaultEffort?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +183,7 @@ export interface AgentRequest {
   attachments?: Attachment[];
   /** Access level for this turn. Default "ask". May differ from the level the session started with. */
   access?: AccessLevel;
+  effort?: string;
   /**
    * The prompt is one of the agent's own slash commands: deliver it verbatim, with nothing before it.
    * handoffContext is never set together with this.

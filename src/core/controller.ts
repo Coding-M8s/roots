@@ -554,6 +554,65 @@ export class RootsController {
 
   // ---- agent / model switching -------------------------------------------
 
+  private modelForEffort(session: SessionView, nativeModel?: string): ModelInfo | undefined {
+    const models = this.state.agents.find((agent) => agent.instanceId === session.activeInstanceId)?.models;
+    if (!models) return undefined;
+    const id = session.activeModelId ?? nativeModel;
+    return id
+      ? models.find((model) => model.id === id) ?? models.find((model) => model.resolvedModel === id)
+      : models.find((model) => model.isDefault);
+  }
+
+  private effortFor(session: SessionView, model = this.modelForEffort(session)): string | undefined {
+    if (!session.activeInstanceId || !model?.effortLevels?.length) return undefined;
+    const saved = this.config.efforts(session.activeInstanceId)[model.resolvedModel ?? model.id];
+    return model.effortLevels.includes(saved ?? "") ? saved : undefined;
+  }
+
+  activeEffort(): string | undefined {
+    const session = this.state.session;
+    if (!session) return undefined;
+    const model = this.modelForEffort(session);
+    if (model?.effortLevels?.length) return this.effortFor(session, model) ?? "default";
+  }
+
+  async effortLevels(): Promise<string[]> {
+    const id = this.state.session?.activeInstanceId;
+    if (!id) return [];
+    await this.probeAgent(id, { maxAgeMs: 30_000 });
+    const session = this.state.session;
+    return session?.activeInstanceId === id ? this.modelForEffort(session)?.effortLevels ?? [] : [];
+  }
+
+  async setEffort(level: string): Promise<string> {
+    const session = this.state.session;
+    if (!session?.activeInstanceId) return "No active agent.";
+    await this.effortLevels();
+    if (this.state.session !== session) return "The active model changed. Try again.";
+    const model = this.modelForEffort(session);
+    if (!model?.effortLevels?.length) return "This model does not report effort levels.";
+    if (level !== "default" && !model.effortLevels.includes(level)) {
+      return `This model offers ${model.effortLevels.join(", ")}. Use default to reset.`;
+    }
+    this.config.setEffort(session.activeInstanceId, model.resolvedModel ?? model.id, level);
+    this.notify();
+    return level === "default" ? "Using the model's default effort." : `Effort set to ${level}.`;
+  }
+
+  private async noteEffortFallback(previous: SessionView, next: SessionView) {
+    if (previous.activeInstanceId === next.activeInstanceId && previous.activeModelId === next.activeModelId) return;
+    const oldEffort = this.effortFor(previous);
+    if (!oldEffort || !next.activeInstanceId) return;
+    await this.effortLevels();
+    if (this.state.session !== next) return;
+    const model = this.modelForEffort(next);
+    if (!model?.effortLevels?.includes(oldEffort) && !this.effortFor(next, model)) {
+      const message = `This model does not offer ${oldEffort} effort. Using its default.`;
+      this.system(message, { code: "effort_fallback" });
+      this.synth({ type: "reasoning.status", text: message });
+    }
+  }
+
   /** Returns false (with state.error set) if the target is blocked. Context is delivered lazily on next send. */
   async switchAgent(instanceId: string, modelId?: string): Promise<boolean> {
     const sess = this.state.session;
@@ -577,6 +636,7 @@ export class RootsController {
     const live = this.liveSessions.get(`${sess.id}:${instanceId}`);
     if (live && model && live.modelId !== model) await this.applyModelToLive(sess.id, instanceId, live, model);
     this.notify();
+    await this.noteEffortFallback(sess, this.state.session);
     return true;
   }
 
@@ -607,6 +667,7 @@ export class RootsController {
     this.config.setLastModel(id, modelId);
     this.state.session = { ...sess, activeModelId: modelId };
     this.notify();
+    await this.noteEffortFallback(sess, this.state.session);
   }
 
   /** Back to the agent's default model ("/model default"). */
@@ -619,6 +680,7 @@ export class RootsController {
     this.config.clearLastModel(id);
     this.state.session = { ...sess, activeModelId: null };
     this.notify();
+    await this.noteEffortFallback(sess, this.state.session);
   }
 
   // ---- turns --------------------------------------------------------------
@@ -874,6 +936,14 @@ export class RootsController {
       });
     }
 
+    let effort: string | undefined;
+    if (Object.keys(this.config.efforts(instanceId)).length) {
+      await this.probeAgent(instanceId, { maxAgeMs: 30_000 });
+      const model = this.modelForEffort(sess, native.modelId);
+      effort = this.effortFor(sess, model) ?? model?.defaultEffort;
+    }
+    if (signal.aborted) return cancelledEarly();
+
     // 4. Access level: what the user chose, or asking when this agent cannot enforce that level.
     const caps = await adapter.getCapabilities();
     const access: AccessLevel = (caps.accessLevels ?? ["ask"]).includes(sess.access) ? sess.access : "ask";
@@ -904,7 +974,7 @@ export class RootsController {
     let sessionGone = false;
     let lastPersist = 0;
     let persistedNativeId = native.nativeSessionId;
-    const it = adapter.execute(native, { turnId, prompt, handoffContext, access, ...(files.length ? { attachments: files } : {}), ...(sendOpts.raw ? { rawCommand: true } : {}) }, signal)[Symbol.asyncIterator]();
+    const it = adapter.execute(native, { turnId, prompt, handoffContext, access, effort, ...(files.length ? { attachments: files } : {}), ...(sendOpts.raw ? { rawCommand: true } : {}) }, signal)[Symbol.asyncIterator]();
     // If the adapter ignores the abort entirely, stop waiting for it after the cancel timeout.
     const cancelMs = this.deps.cancelTimeoutMs ?? CANCEL_TIMEOUT_MS;
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
