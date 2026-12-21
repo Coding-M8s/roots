@@ -61,6 +61,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "usage", args: "[7d] [agent|project|day]", description: "Tokens and cost" },
   { name: "limits", description: "Plan limits the agents reported" },
   { name: "mcp", description: "MCP servers shared with every agent" },
+  { name: "tools", args: "[all|failed|none]", description: "Choose which tool calls to show" },
   { name: "status", description: "Session, agent, model, billing and auth" },
   { name: "auth", args: "[agent]", description: "Auth methods, compliance and billing mode" },
   { name: "theme", args: "[dark|light|none]", description: "Colors: dark, light, or none (also set by NO_COLOR)" },

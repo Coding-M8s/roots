@@ -7,6 +7,7 @@ import type { ControllerState } from "../core/controller.ts";
 import type { MessageRow } from "../storage/repositories.ts";
 import { agentBilling, agentName, findAgent } from "./format.ts";
 import type { ExecutionMode } from "../core/types.ts";
+import { showTool, type ToolDisplay } from "./toolDisplay.ts";
 
 export interface BannerInfo {
   cwd: string;
@@ -76,7 +77,7 @@ export class TranscriptStore {
   }
 
   /** Commit newly finalized rows. Safe to call on every render. */
-  sync(state: ControllerState, cwd: string) {
+  sync(state: ControllerState, cwd: string, tools: ToolDisplay = "all") {
     const sess = state.session;
     if (!sess) return;
     if (sess.id !== this.sessionId) {
@@ -102,7 +103,9 @@ export class TranscriptStore {
     for (const m of ordered) {
       this.seen.add(m.id);
       if (m.role === "user") this.push({ id: m.id, kind: "user", text: m.content });
-      else if (m.role === "tool") this.push({ id: m.id, kind: "tool", text: m.content });
+      else if (m.role === "tool") {
+        if (showTool(tools, m.content.endsWith(" (failed)"))) this.push({ id: m.id, kind: "tool", text: m.content });
+      }
       else if (m.role === "handoff") this.push({ id: m.id, kind: "handoff", text: `↪ context handed off to ${m.instanceId ? agentName(state, m.instanceId) : m.content}` });
       else if (m.role === "system") this.push({ id: m.id, kind: "notice", text: m.content, tone: "dim" });
       else {

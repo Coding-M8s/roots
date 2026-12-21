@@ -27,6 +27,7 @@ import { LoginPicker } from "./components/LoginPicker.tsx";
 import { signInAgent } from "./login.ts";
 import { PROBE_FRESH_MS, authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
+import { toolDisplay } from "./toolDisplay.ts";
 
 export interface AppProps {
   controller: RootsController;
@@ -68,6 +69,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const pool = useRef<SessionPool>(givenPool ?? new SessionPool(controller)).current;
   const ctl = pool.current;
   const { state, reasoning } = useController(ctl);
+  const tools = toolDisplay(ctl.config.preferences.get("toolDisplay"));
   const store = useRef<TranscriptStore>(new TranscriptStore({ imagePrinted })).current;
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [ready, setReady] = useState(false);
@@ -82,7 +84,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const say = useCallback((text: string, tone: Tone = "info") => {
     // Right after a session switch the store still holds the old one; a notice put there would be lost with it.
     const st = pool.current.getState();
-    if (readyRef.current) store.sync(st, st.session?.projectPath ?? cwd);
+    if (readyRef.current) store.sync(st, st.session?.projectPath ?? cwd, toolDisplay(pool.current.config.preferences.get("toolDisplay")));
     store.notice(text, tone);
     bump();
   }, [store]);
@@ -125,7 +127,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     if (ready && activeId) ctl.probeAgent(activeId, { maxAgeMs: PROBE_FRESH_MS }).catch(() => {});
   }, [ready, activeId]);
 
-  if (ready) store.sync(state, state.session?.projectPath ?? cwd);
+  if (ready) store.sync(state, state.session?.projectPath ?? cwd, tools);
   const root = state.session?.projectPath ?? cwd;
 
   /** Tracked and new files for @completion, refreshed in the background. */
@@ -308,7 +310,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   return (
     <Box flexDirection="column">
       <Transcript items={store.items} epoch={store.epoch} />
-      {turn && <ActiveStreamingResponse turn={turn} reasoning={reasoning} />}
+      {turn && <ActiveStreamingResponse turn={turn} reasoning={reasoning} tools={tools} />}
       {state.error && !state.busy ? <ErrorNotice message={state.error} /> : null}
       {perm && (
         <PermissionPrompt
