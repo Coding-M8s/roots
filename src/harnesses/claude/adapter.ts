@@ -682,6 +682,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ...(short ? {
         extraArgs: { ...(loginMode ? {} : { bare: null }), restricted: null, "safe-mode": null },
         tools: [],
+        maxTurns: 1,
         strictMcpConfig: true,
         persistSession: false,
         verbatimPrompts: true,

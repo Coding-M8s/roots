@@ -70,6 +70,32 @@ describe("turns", () => {
     await p;
   });
 
+  test("short text is off until explicitly configured and never starts a regular turn", async () => {
+    const { ctl, adapter } = makeApp();
+    const a = adapter("mock-a");
+    const seen: string[] = [];
+    Object.assign(a, {
+      shortText: async (model: string) => { seen.push(model); return "Suggested title"; },
+    });
+    try {
+      await ctl.newSession(NOW, { instanceId: "mock-a" });
+      expect(await ctl.suggestShortText("Make a title.", "first prompt")).toBeUndefined();
+      expect(seen).toEqual([]);
+      ctl.setShortText(ctl.shortTextOption("mock-a", "mock-1"));
+      expect(await ctl.suggestShortText("Make a title.", "first prompt")).toBe("Suggested title");
+      expect(seen).toEqual(["mock-1"]);
+      expect(a.received).toEqual([]);
+      expect(ctl.nativeMappings()).toEqual([]);
+      expect(ctl.getState().messages).toEqual([]);
+      await ctl.send("First prompt");
+      await waitFor(() => ctl.getState().session?.title === "Suggested title");
+      expect(a.received).toHaveLength(1);
+      expect(ctl.listSessions()).toHaveLength(1);
+      ctl.setShortText();
+      expect(await ctl.suggestShortText("Make a title.", "next prompt")).toBeUndefined();
+    } finally { await ctl.dispose(); }
+  });
+
   test("agent error marks message error and surfaces execution.error", async () => {
     const { ctl, repos, events } = makeApp({ mocks: { "mock-a": { script: { failWith: "boom" } } } });
     const s = await ctl.newSession(NOW);

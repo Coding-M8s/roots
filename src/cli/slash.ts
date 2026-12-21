@@ -9,6 +9,7 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "help", description: "Show commands and keys" },
+  { name: "short-text", args: "[agent model|off]", description: "Choose an agent for titles and Git drafts" },
   { name: "keys", args: "[shortcut key]", description: "See keys or change a prompt shortcut" },
   { name: "agent", args: "[id]", description: "Switch agent (picker if no id)" },
   { name: "agents", description: "List agents, auth and billing status" },
