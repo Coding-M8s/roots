@@ -231,6 +231,8 @@ When you quit Roots, the work in all conversations stops. Your messages are save
 
 In `/diff`, press `/` to search across files. Use `[` and `]` for the previous and next match. Press `w` to hide or show whitespace-only changes.
 
+Use `/short-text claude haiku` to let Claude suggest session titles, commit messages and pull request text. This uses the selected plan or credits. You can edit Git drafts before confirming them. Use `/short-text off` to turn suggestions off.
+
 Roots shows you what will occur and asks before each commit, push, pull request and merge. Pull requests and issues need the [GitHub CLI](https://cli.github.com) (`gh`) or the GitLab CLI (`glab`).
 
 ### Add commands for your project

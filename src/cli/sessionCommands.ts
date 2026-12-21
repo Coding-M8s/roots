@@ -181,11 +181,32 @@ async function pr(ctx: SlashCtx, arg: string) {
       const base = await git.defaultBranch(cwd);
       if (!branch || branch === base) throw new Error(`You are on ${branch ?? "no branch"}. Pull requests need their own branch: use /worktree, or git switch -c <name>.`);
       const dirty = await git.isDirty(cwd);
-      const title = text || s.title;
+      const [first = "", ...bodyLines] = arg.split(/\r?\n/);
+      const headline = first.trim().slice(sub.length).trim();
+      const customBody = ctl.shortTextChoice() ? bodyLines.join("\n").trim() : "";
+      const title = (customBody ? headline : text) || s.title;
       const commits = (await git.log(cwd, 30)).slice(0, (await git.aheadBehind(cwd))?.ahead || 1);
-      const body = commits.map((c) => `- ${c.subject}`).join("\n");
+      const body = customBody || commits.map((c) => `- ${c.subject}`).join("\n");
+      if (!headline && !customBody) {
+        const draft = await ctl.suggestShortText(
+          "Draft a pull request. Put a short title on line one and its body on the next lines. Use only the commits supplied.",
+          body,
+        );
+        const current = ctl.getState().session;
+        if (ctx.pool.current !== ctl || current?.id !== s.id || current.projectPath !== cwd) return;
+        idle(ctl);
+        if (draft) {
+          const [suggestedTitle = "", ...rest] = draft.split("\n");
+          const suggestedBody = rest.join("\n").trim();
+          if (suggestedTitle.trim() && suggestedBody) {
+            ctx.compose(`/pr ${sub} ${suggestedTitle.trim().slice(0, 120)}\n\n${suggestedBody}`);
+            ctx.say("Review or edit the pull request draft, then press Enter for confirmation.", "dim");
+            return;
+          }
+        }
+      }
       ctx.open({
-        kind: "confirm", message: `Push branch ${branch} and open a ${sub === "draft" ? "draft " : ""}pull request into ${base}?\nTitle: ${title}${dirty ? "\nNote: uncommitted changes are not included. Use /commit first." : ""}`,
+        kind: "confirm", message: `Push branch ${branch} and open a ${sub === "draft" ? "draft " : ""}pull request into ${base}?\nTitle: ${printable(title)}${customBody ? `\n\n${customBody.split("\n").map(printable).join("\n")}` : ""}${dirty ? "\nNote: uncommitted changes are not included. Use /commit first." : ""}`,
         onYes: async () => {
           await git.push(cwd, { setUpstream: true });
           const r = await hosting.createPr(cwd, { title, body, base, draft: sub === "draft" });
@@ -451,9 +472,21 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
     case "log": { const l = await git.log(session(ctl).projectPath, 20); ctx.say(l.length ? l.map((c) => `${c.sha.slice(0, 8)}  ${relTime(c.ts).padEnd(8)}  ${printable(c.subject)}`).join("\n") : "No commits yet.", "dim"); return true; }
     case "commit": {
       idle(ctl);
-      const cwd = session(ctl).projectPath;
+      const origin = session(ctl);
+      const cwd = origin.projectPath;
       const d = await git.diff(cwd, { kind: "uncommitted" });
       if (!d.files.length) throw new Error("There is nothing to commit.");
+      if (!arg) {
+        const draft = await ctl.suggestShortText("Return one short commit subject, with no quotes or Markdown.", d.patch);
+        const current = ctl.getState().session;
+        if (ctx.pool.current !== ctl || current?.id !== origin.id || current.projectPath !== cwd) return true;
+        idle(ctl);
+        if (draft) {
+          ctx.compose(`/commit ${draft.replace(/\s+/g, " ").slice(0, 100)}`);
+          ctx.say("Review or edit the commit message, then press Enter for confirmation.", "dim");
+          return true;
+        }
+      }
       const message = arg || git.suggestCommitMessage(d.files);
       ctx.open({ kind: "confirm", message: `Commit ${d.files.length} file${d.files.length > 1 ? "s" : ""} on ${(await git.currentBranch(cwd)) ?? "a detached HEAD"}?\n${d.files.slice(0, 8).map((f) => `  ${f.status} ${printable(f.path)}`).join("\n")}${d.files.length > 8 ? `\n  and ${d.files.length - 8} more` : ""}\nMessage: ${message}`, onYes: async () => { const c = await git.commit(cwd, { message }); ctx.say(`Committed ${c.sha.slice(0, 8)} ${c.subject}`, "dim"); } });
       return true;
