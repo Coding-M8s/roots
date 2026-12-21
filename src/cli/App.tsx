@@ -326,7 +326,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   } else if (overlay?.kind === "tool-output") {
     overlayEl = <ToolOutputView outputs={overlay.outputs} isActive={!perm && !question} onClose={close} />;
   } else if (overlay?.kind === "diff") {
-    overlayEl = <DiffView title={overlay.title} diff={overlay.diff} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
+    overlayEl = <DiffView title={overlay.title} diff={overlay.diff} isActive={!perm && !question} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
   } else if (overlay?.kind === "auth") {
     const id = overlay.instanceId;
     overlayEl = (
@@ -360,7 +360,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         />
       )}
       {question && (
-        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay || overlay.kind === "tool-output"} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
+        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay || overlay.kind === "tool-output" || overlay.kind === "diff"} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
       )}
       {overlayEl}
       {run && (

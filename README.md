@@ -229,6 +229,8 @@ When you quit Roots, the work in all conversations stops. Your messages are save
 | Let the agent repair failed checks and answer reviews | `/pr watch` |
 | Start work on an issue | `/issue 42` |
 
+In `/diff`, press `/` to search across files. Use `[` and `]` for the previous and next match. Press `w` to hide or show whitespace-only changes.
+
 Roots shows you what will occur and asks before each commit, push, pull request and merge. Pull requests and issues need the [GitHub CLI](https://cli.github.com) (`gh`) or the GitLab CLI (`glab`).
 
 ### Add commands for your project
