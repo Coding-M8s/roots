@@ -688,7 +688,13 @@ export class CodexAdapter implements AgentAdapter {
       const res: any = await peer.request("model/list", { cursor, includeHidden: false, ...(exp === "siwc" ? { modelProvider: SIWC_PROVIDER_ID } : exp !== "chatgpt" ? { modelProvider: PROVIDER_ID } : {}) });
       for (const m of res?.data ?? []) {
         if (m.hidden) continue;
-        out.push({ id: m.model ?? m.id, displayName: m.displayName ?? m.model, description: m.description || undefined, isDefault: !!m.isDefault });
+        out.push({
+          id: m.model ?? m.id, displayName: m.displayName ?? m.model, description: m.description || undefined, isDefault: !!m.isDefault,
+          ...(Array.isArray(m.supportedReasoningEfforts) ? {
+            effortLevels: m.supportedReasoningEfforts.map((entry: { reasoningEffort?: string }) => entry?.reasoningEffort).filter((level: unknown) => typeof level === "string"),
+          } : {}),
+          ...(typeof m.defaultReasoningEffort === "string" ? { defaultEffort: m.defaultReasoningEffort } : {}),
+        });
       }
       cursor = res?.nextCursor ?? null;
     } while (cursor);
@@ -1114,6 +1120,7 @@ export class CodexAdapter implements AgentAdapter {
           threadId: state.threadId,
           input: raw ? [{ type: "text", text, text_elements: [] }] : buildInput(text, request.attachments),
           model: session.modelId ?? undefined,
+          effort: request.effort,
           // Every turn carries the access level, so a change applies to the next turn.
           approvalPolicy: acc.approvalPolicy,
           approvalsReviewer: acc.approvalsReviewer,
