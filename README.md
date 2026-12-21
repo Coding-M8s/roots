@@ -265,6 +265,8 @@ In this mode, Roots refuses all permission requests. Do one of these:
 - To get a question for each request, add `--allow-permissions`.
 - To let the agent change project files, add `--access edits`.
 
+Use `/tools all`, `/tools failed` or `/tools none` to choose which tool calls Roots shows. Press Ctrl+O to open recent saved tool output. Use the arrow keys to scroll or choose another call.
+
 Use `/effort` to pick a level for the current model. Roots remembers it for that agent and model. Use `/effort default` to reset it. For `roots run`, pass `--effort <level>`.
 
 Other options: `--worktree`, `--attach <file>`, `--json` (events for scripts) and `--quiet`.
