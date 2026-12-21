@@ -60,6 +60,7 @@ export function helpText(bindings: KeyBindings = {}): string {
     "  Type a trailing backslash for a newline or @name to complete a file.",
     "  Pastes of 32 KB or more attach as text. /paste remove detaches the last paste.",
     "  //name sends the agent's own command /name.",
+    `  In /diff, ${keyLabel("diff", "search")} searches, ${keyLabel("diff", "previous-match")} and ${keyLabel("diff", "next-match")} move between matches, and ${keyLabel("diff", "whitespace")} toggles whitespace changes.`,
   ].join("\n");
 }
 

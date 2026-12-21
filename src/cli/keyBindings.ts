@@ -69,11 +69,15 @@ const map = {
     first: { keys: ["g", "home"], label: "First row" },
     last: { keys: ["shift+g", "end"], label: "Last row" },
     comment: { keys: ["c"], label: "Comment on the current line" },
+    search: { keys: ["/"], label: "Search the diff" },
+    "previous-match": { keys: ["["], label: "Previous search match" },
+    "next-match": { keys: ["]"], label: "Next search match" },
+    whitespace: { keys: ["w"], label: "Show or hide whitespace changes" },
     close: { keys: ["esc", "q", "ctrl+c"], label: "Close the diff" },
   },
-  "diff-comment": {
-    close: { keys: ["esc"], label: "Discard the comment" },
-    accept: { keys: ["enter"], label: "Save the comment" },
+  "diff-entry": {
+    close: { keys: ["esc"], label: "Discard the comment or search" },
+    accept: { keys: ["enter"], label: "Save the comment or run the search" },
     backspace: { keys: ["backspace", "delete"], label: "Erase a typed character" },
   },
   output: {
