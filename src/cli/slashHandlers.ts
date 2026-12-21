@@ -54,7 +54,7 @@ export const HELP_TEXT = [
   "Keys",
   "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
   "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
-  "  Ctrl+O opens saved output from recent tools",
+  "  Ctrl+O opens saved tool output · Ctrl+X edits the prompt in your editor",
   "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
   "  Up/Down history · Ctrl+C clear input, twice to exit",
   "  //name sends the agent's own command /name",

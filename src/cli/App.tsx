@@ -29,6 +29,7 @@ import { PROBE_FRESH_MS, authItems, chooseAuth, runSlash, type Overlay, type Sla
 import { TranscriptStore, type Tone } from "./transcript.ts";
 import { recentToolOutputs, toolDisplay } from "./toolDisplay.ts";
 import { ToolOutputView } from "./components/ToolOutputView.tsx";
+import { editPrompt } from "./promptEditor.ts";
 
 export interface AppProps {
   controller: RootsController;
@@ -234,8 +235,13 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     if (ok) say(`Switched to ${agentName(ctl.getState(), agentId)}${modelId ? ` (${modelId})` : ""}. Context will be handed off on your next message.`, "dim");
   };
 
-  /** Give the terminal to a program (a sign-in command) and take it back: Ink clears its screen, stops reading keys, then redraws. */
+  /** Give the terminal to a program and take it back after the program exits. */
   const suspend = async <T,>(fn: () => Promise<T>): Promise<T> => { let r!: T; await suspendTerminal(async () => { r = await fn(); }); return r; };
+
+  const editDraft = async (text: string): Promise<string | undefined> => {
+    try { return await editPrompt(text, suspend); }
+    catch (e) { say(errText(e), "error"); return undefined; }
+  };
 
   let overlayEl: React.ReactNode = null;
   if (overlay?.kind === "agent") {
@@ -358,6 +364,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
             onInterrupt={() => { if (run && !state.busy) run.abort.abort(); else void ctl.cancel(); }}
             onSteer={steer}
             onStash={stash}
+            onEditPrompt={editDraft}
             onToolOutput={openToolOutput}
             onPasteImage={() => attempt(async () => { const a = await clipboardImage(dataDir); if (a) addAttachment(a); else say("No image on the clipboard.", "dim"); })}
             onPasteText={(t) => { const a = droppedImage(t); if (a) addAttachment(a); return !!a; }}
