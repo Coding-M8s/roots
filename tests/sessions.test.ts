@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { decideForUser, isProjectFile } from "../src/core/access.ts";
-import { droppedImage, mentionedFiles } from "../src/core/attachments.ts";
+import { attachPaste, droppedImage, mentionedFiles, PASTE_ATTACHMENT_BYTES } from "../src/core/attachments.ts";
 import { restore, save } from "../src/core/checkpoints.ts";
 import { McpStore, parseVar, resolveMcp } from "../src/core/mcp.ts";
 import { SessionPool } from "../src/core/pool.ts";
@@ -322,6 +322,16 @@ describe("shared MCP servers", () => {
 });
 
 describe("usage and attachments", () => {
+  test("large pastes keep every UTF-8 byte in a private attachment", () => {
+    const dir = tmp();
+    const text = "é".repeat(PASTE_ATTACHMENT_BYTES / 2);
+    expect(attachPaste(text.slice(1) + "x", dir)).toBeUndefined();
+    const attachment = attachPaste(text, dir)!;
+    expect(attachment).toMatchObject({ kind: "file", pasteBytes: PASTE_ATTACHMENT_BYTES });
+    expect(statSync(attachment.path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(attachment.path, "utf8")).toBe(text);
+  });
+
   test("only the last report of a turn counts", () => {
     const { repos } = makeApp();
     const s = repos.sessions.create("/p");
