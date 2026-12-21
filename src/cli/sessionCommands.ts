@@ -435,13 +435,14 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       const [src = "", a2] = arg.split(/\s+/);
       let title = "Uncommitted changes";
       let d: git.DiffResult;
+      const opts = { includeWhitespaceView: true };
       if (src === "turn") {
         const r = await turnRange(ctl);
         if (!r) throw new Error("There is no file snapshot of the last turn.");
-        title = "Changes in the last turn"; d = await diffBetween(s.projectPath, r.from, r.to);
-      } else if (src === "branch") { title = `Changes since ${a2 ?? (s.branch && s.baseRef ? "this session started" : "the main branch")}`; d = await git.diff(s.projectPath, { kind: "branch", base: a2 ?? (s.branch ? s.baseRef ?? undefined : undefined) }); }
-      else if (src === "commit") { if (!a2) throw new Error("Usage: /diff commit <sha>   (/log lists commits)"); title = `Commit ${a2}`; d = await git.diff(s.projectPath, { kind: "commit", sha: a2 }); }
-      else if (!src) d = await git.diff(s.projectPath, { kind: "uncommitted" });
+        title = "Changes in the last turn"; d = await diffBetween(s.projectPath, r.from, r.to, opts);
+      } else if (src === "branch") { title = `Changes since ${a2 ?? (s.branch && s.baseRef ? "this session started" : "the main branch")}`; d = await git.diff(s.projectPath, { kind: "branch", base: a2 ?? (s.branch ? s.baseRef ?? undefined : undefined) }, opts); }
+      else if (src === "commit") { if (!a2) throw new Error("Usage: /diff commit <sha>   (/log lists commits)"); title = `Commit ${a2}`; d = await git.diff(s.projectPath, { kind: "commit", sha: a2 }, opts); }
+      else if (!src) d = await git.diff(s.projectPath, { kind: "uncommitted" }, opts);
       else throw new Error("Usage: /diff [turn | branch [base] | commit <sha>]");
       if (!d.files.length) { ctx.say(`${title}: none.`, "dim"); return true; }
       ctx.open({ kind: "diff", title, diff: d });

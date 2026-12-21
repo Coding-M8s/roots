@@ -222,14 +222,28 @@ export type DiffSource =
   | { kind: "commit"; sha: string }
   | { kind: "range"; from: string; to: string };
 export interface DiffFile { path: string; oldPath?: string; status: "added" | "modified" | "deleted" | "renamed"; additions: number; deletions: number; binary: boolean }
-export interface DiffResult { files: DiffFile[]; patch: string; truncated: boolean }
-export interface DiffOpts { ignoreWhitespace?: boolean; paths?: string[] }
+export interface DiffResult {
+  files: DiffFile[];
+  patch: string;
+  truncated: boolean;
+  withoutWhitespace?: DiffResult;
+}
+export interface DiffOpts { ignoreWhitespace?: boolean; includeWhitespaceView?: boolean; paths?: string[] }
 
 export const PATCH_CAP = 400 * 1024;
 const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"];
 const DIFF_CFG = ["-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "core.quotepath=off"];
 
 async function runDiff(root: string, target: string[], opts: DiffOpts, env?: Record<string, string>): Promise<DiffResult> {
+  if (opts.includeWhitespaceView && !opts.ignoreWhitespace) {
+    // Both patches use the same index or commit range, so new-file line numbers stay comparable.
+    const compare = { ...opts, includeWhitespaceView: false };
+    const [normal, withoutWhitespace] = await Promise.all([
+      runDiff(root, target, compare, env),
+      runDiff(root, target, { ...compare, ignoreWhitespace: true }, env),
+    ]);
+    return { ...normal, withoutWhitespace };
+  }
   const ws = opts.ignoreWhitespace ? ["-w"] : [];
   const paths = (opts.paths ?? []).map((p) => { if (/\0/.test(p)) throw new Error("path contains NUL"); return p; });
   const tail = paths.length ? ["--", ...paths] : [];
