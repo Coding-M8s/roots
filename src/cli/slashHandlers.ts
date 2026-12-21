@@ -35,6 +35,7 @@ export interface SlashCtx {
   /** Put text in the composer, after anything already typed. */
   compose: (text: string) => void;
   addAttachment: (a: Attachment) => void;
+  removePaste?: () => void;
   /** Print the session again after its history changed. */
   redraw: () => void;
   runProjectCommand: (name: string, command: string, cwd: string) => void;
@@ -56,6 +57,7 @@ export const HELP_TEXT = [
   "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
   "  Ctrl+O opens saved tool output · Ctrl+X edits the prompt in your editor",
   "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
+  "  Pastes of 32 KB or more attach as text · Alt+V inserts the last paste · /paste remove detaches it",
   "  Up/Down history · Ctrl+C clear input, twice to exit",
   "  //name sends the agent's own command /name",
 ].join("\n");

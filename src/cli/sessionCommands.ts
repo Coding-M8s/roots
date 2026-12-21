@@ -337,7 +337,14 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
     }
     case "reconnect": idle(ctl); ctl.reconnect(); ctx.say("The agent reconnects on your next message and loads new skills and MCP servers.", "dim"); return true;
     case "attach": { if (!arg) throw new Error("Usage: /attach <file or image>   (or type @file in your message)"); ctx.addAttachment(attach(arg.replace(/^"(.*)"$/, "$1"), session(ctl).projectPath)); return true; }
-    case "paste": { const a = await clipboardImage(ctx.dataDir); if (a) ctx.addAttachment(a); else ctx.say("No image on the clipboard, or no clipboard tool (wl-paste, xclip or pngpaste).", "error"); return true; }
+    case "paste": {
+      if (arg === "remove") { ctx.removePaste?.(); return true; }
+      if (arg) throw new Error("Use /paste to attach a clipboard image or /paste remove to detach pasted text.");
+      const a = await clipboardImage(ctx.dataDir);
+      if (a) ctx.addAttachment(a);
+      else ctx.say("No image on the clipboard, or no clipboard tool (wl-paste, xclip or pngpaste).", "error");
+      return true;
+    }
     case "copy": {
       const last = [...ctl.getState().messages].reverse().find((m) => m.role === "assistant" && m.content.trim());
       if (!last) throw new Error("There is no reply to copy.");

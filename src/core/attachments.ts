@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Attachment } from "./types.ts";
@@ -27,6 +27,24 @@ export function attachPaste(text: string, dataDir: string): PasteAttachment | un
     throw e;
   }
   return { path, kind: "file", pasteBytes };
+}
+
+export function discardPaste(attachment: PasteAttachment, inline: boolean): string | undefined {
+  let text: string | undefined;
+  if (inline) {
+    const fd = openSync(attachment.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) {
+        throw new Error("The pasted attachment is no longer a private file.");
+      }
+      text = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  }
+  rmSync(attachment.path, { force: true });
+  return text;
 }
 
 /** Image type from the first bytes: a wrong file extension must not reach the agent as an image. */

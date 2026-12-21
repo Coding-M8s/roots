@@ -28,6 +28,8 @@ export interface ComposerProps {
   onPasteImage?: () => void;
   /** Pasted text; return true when it was handled (e.g. a dropped image). */
   onPasteText?: (text: string) => boolean;
+  canSendEmpty?: boolean;
+  onInlinePaste?: () => string | undefined;
   /** Project files for completing "@part". */
   findFiles?: (part: string) => string[];
   /** Text to put in the composer. A new `id` applies it; text already typed is kept in front. */
@@ -38,7 +40,7 @@ const MAX_LINES = 10;
 
 interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
 
-export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onEditPrompt, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onEditPrompt, onPasteImage, onPasteText, canSendEmpty, onInlinePaste, findFiles, insert: ins }: ComposerProps) {
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -66,7 +68,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
 
   const submit = (text: string) => {
     const t = text.trim();
-    if (!t) return;
+    if (!t && !canSendEmpty) return;
     b.hist = -1; b.draft = "";
     set("");
     onSubmit(t);
@@ -99,9 +101,14 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       return;
     }
     if (key.ctrl && input === "d") { if (!b.v) onExit(); return; }
-    if (key.ctrl && input === "t") { const t = b.v.trim(); if (t && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
+    if (key.ctrl && input === "t") { const t = b.v.trim(); if ((t || canSendEmpty) && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
     if (key.ctrl && input === "o") { onToolOutput?.(); return; }
     if (key.ctrl && input === "s") { if (onStash) { const back = onStash(b.v); set(back ?? ""); } return; }
+    if (key.meta && input === "v" && onInlinePaste) {
+      const text = onInlinePaste();
+      if (text !== undefined) insert(text);
+      return;
+    }
     if ((key.ctrl || key.meta) && input === "v") { onPasteImage?.(); return; }
     if (key.escape) {
       if (busy) onInterrupt();
@@ -214,7 +221,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
                   {printable(ln.slice(col + 1))}
                 </>
               ) : printable(ln)}
-              {r === 0 && !b.v ? <Text dimColor> {busy ? "Type your next message: Enter queues it, Ctrl+T sends it now" : "Ask anything, or type / for commands"}</Text> : null}
+              {r === 0 && !b.v ? <Text dimColor> {canSendEmpty ? "Enter sends the attached text" : busy ? "Type your next message: Enter queues it, Ctrl+T sends it now" : "Ask anything, or type / for commands"}</Text> : null}
             </Text>
           );
         })}
