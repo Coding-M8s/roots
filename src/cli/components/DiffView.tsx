@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { Box, Text, useInput, useWindowSize } from "ink";
 import type { DiffResult } from "../../core/git.ts";
 import { theme } from "../theme.ts";
+import { useShortcuts } from "../keyBindings.ts";
 import { printable } from "../format.ts";
 
 export interface ReviewComment { file: string; line?: number; text: string; code: string }
@@ -43,6 +44,8 @@ const rowColor = (k: Row["kind"]) => { const t = theme(); return k === "file" ? 
 
 /** Scrollable diff. `c` adds a comment on the current line; closing hands all comments back for the next message. */
 export function DiffView({ title, diff, onClose, isActive = true }: { title: string; diff: DiffResult; onClose: (comments: ReviewComment[]) => void; isActive?: boolean }) {
+  const shortcuts = useShortcuts("diff");
+  const commentShortcuts = useShortcuts("diff-comment");
   const { rows: height } = useWindowSize();
   const rows = useMemo(() => diffRows(diff.patch), [diff]);
   const [at, setAt] = useState(0);
@@ -53,25 +56,27 @@ export function DiffView({ title, diff, onClose, isActive = true }: { title: str
   const file = (d: 1 | -1) => { for (let i = at + d; i >= 0 && i < rows.length; i += d) if (rows[i]!.kind === "file") return go(i); };
   useInput((input, key) => {
     if (draft !== undefined) {
-      if (key.escape) setDraft(undefined);
-      else if (key.return) {
+      const action = commentShortcuts.action(input, key);
+      if (action === "close") setDraft(undefined);
+      else if (action === "accept") {
         const r = rows[at]!;
         if (draft.trim()) setComments((c) => [...c, { file: r.file, line: r.line, text: draft.trim(), code: r.text }]);
         setDraft(undefined);
-      } else if (key.backspace || key.delete) setDraft((d) => [...(d ?? "")].slice(0, -1).join(""));
+      } else if (action === "backspace") setDraft((d) => [...(d ?? "")].slice(0, -1).join(""));
       else if (!key.ctrl && !key.meta && input) setDraft((d) => (d ?? "") + input.replace(/[\r\n]+/g, " "));
       return;
     }
-    if (key.escape || input === "q" || (key.ctrl && input === "c")) onClose(comments);
-    else if (key.upArrow || input === "k") go(at - 1);
-    else if (key.downArrow || input === "j") go(at + 1);
-    else if (key.pageUp || (key.ctrl && input === "b")) go(at - page);
-    else if (key.pageDown || input === " ") go(at + page);
-    else if (input === "n" || key.tab) file(1);
-    else if (input === "p") file(-1);
-    else if (input === "g" || key.home) go(0);
-    else if (input === "G" || key.end) go(rows.length - 1);
-    else if (input === "c" && rows[at] && rows[at]!.file) setDraft("");
+    const action = shortcuts.action(input, key);
+    if (action === "close") onClose(comments);
+    else if (action === "previous") go(at - 1);
+    else if (action === "next") go(at + 1);
+    else if (action === "page-up") go(at - page);
+    else if (action === "page-down") go(at + page);
+    else if (action === "next-file") file(1);
+    else if (action === "previous-file") file(-1);
+    else if (action === "first") go(0);
+    else if (action === "last") go(rows.length - 1);
+    else if (action === "comment" && rows[at] && rows[at]!.file) setDraft("");
   }, { isActive });
 
   const start = Math.max(0, Math.min(at - Math.floor(page / 2), rows.length - page));

@@ -2,6 +2,7 @@
 import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
+import { KEY_BINDINGS_PREF, changeBinding, keyLabel, keyRows, readBindings, type KeyBindings } from "./keyBindings.ts";
 import { toolDisplay, type SavedToolOutput } from "./toolDisplay.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
 import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
@@ -48,19 +49,21 @@ export interface SlashCtx {
   exit: () => void;
 }
 
-export const HELP_TEXT = [
-  "Commands",
-  ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
-  "",
-  "Keys",
-  "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
-  "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
-  "  Ctrl+O opens saved tool output · Ctrl+X edits the prompt in your editor",
-  "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
-  "  Pastes of 32 KB or more attach as text · Alt+V inserts the last paste · /paste remove detaches it",
-  "  Up/Down history · Ctrl+C clear input, twice to exit",
-  "  //name sends the agent's own command /name",
-].join("\n");
+export function helpText(bindings: KeyBindings = {}): string {
+  return [
+    "Commands",
+    ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
+    "",
+    "Prompt keys",
+    ...keyRows(bindings),
+    "  Use /keys for every shortcut and to change prompt keys.",
+    "  Type a trailing backslash for a newline or @name to complete a file.",
+    "  Pastes of 32 KB or more attach as text. /paste remove detaches the last paste.",
+    "  //name sends the agent's own command /name.",
+  ].join("\n");
+}
+
+export const HELP_TEXT = helpText();
 
 export function agentsText(state: ControllerState): string {
   return table(
@@ -144,7 +147,28 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
   const state = ctl.getState();
   const sess = state.session;
   switch (p.name) {
-    case "help": case "?": return ctx.say(HELP_TEXT, "dim");
+    case "help": case "?": return ctx.say(helpText(readBindings(ctl.config.preferences.get(KEY_BINDINGS_PREF))), "dim");
+    case "keys": {
+      const prefs = ctl.config.preferences;
+      const bindings = readBindings(prefs.get(KEY_BINDINGS_PREF));
+      if (!p.arg) {
+        return ctx.say([
+          ...keyRows(bindings, true),
+          "",
+          "Use /keys <shortcut> <Ctrl+letter or Alt+letter>. Use default to reset.",
+          "Only shortcuts with a name in parentheses can change.",
+        ].join("\n"), "dim");
+      }
+      const [action, key, extra] = p.arg.toLowerCase().split(/\s+/);
+      if (!action || !key || extra) return ctx.say("Use /keys <shortcut> <key>.", "dim");
+      try {
+        const next = changeBinding(bindings, action, key);
+        prefs.set(KEY_BINDINGS_PREF, next);
+        return ctx.say(`${action} uses ${keyLabel("composer", action, next)}.`, "dim");
+      } catch (e) {
+        return ctx.say(e instanceof Error ? e.message : String(e), "dim");
+      }
+    }
     case "exit": case "quit": return ctx.exit();
     case "agents": {
       // Results younger than 30 s are reused. Older ones show as they are and refresh behind. Only an agent we know nothing about is waited for.
