@@ -70,6 +70,26 @@ describe("turns", () => {
     await p;
   });
 
+  test("plan revisions stay read-only and accepting uses the current session access", async () => {
+    const { ctl, adapter, repos } = makeApp({
+      mocks: { "mock-a": { script: { deltas: ["Review the file."] }, accessLevels: ["ask", "edits", "full"] } },
+    });
+    const a = adapter("mock-a");
+    const capabilities = a.getCapabilities.bind(a);
+    a.getCapabilities = async () => ({ ...await capabilities(), plan: true });
+    const s = await ctl.newSession(NOW, { instanceId: "mock-a", access: "full" });
+    await ctl.draftPlan("Plan the change.");
+    await ctl.submit("Review the tests, too.");
+    expect(a.received.map((r) => [r.plan, r.access])).toEqual([[true, "ask"], [true, "ask"]]);
+    expect(a.received[1]?.prompt).toContain("Review the file.");
+    expect(repos.native.get(s.id, "mock-a")).toBeUndefined();
+    ctl.setAccess("edits");
+    await ctl.acceptPlan();
+    expect(a.received[2]).toMatchObject({ access: "edits" });
+    expect(a.received[2]?.plan).toBeUndefined();
+    expect(ctl.getState().plan).toBeUndefined();
+  });
+
   test("agent error marks message error and surfaces execution.error", async () => {
     const { ctl, repos, events } = makeApp({ mocks: { "mock-a": { script: { failWith: "boom" } } } });
     const s = await ctl.newSession(NOW);
