@@ -265,6 +265,8 @@ In this mode, Roots refuses all permission requests. Do one of these:
 - To get a question for each request, add `--allow-permissions`.
 - To let the agent change project files, add `--access edits`.
 
+Roots can notify you when a turn finishes, fails, or needs an answer. Use `/notify on`, `/notify off` or `/notify bell`. Roots skips alerts while your terminal reports that it has focus.
+
 Use `/effort` to pick a level for the current model. Roots remembers it for that agent and model. Use `/effort default` to reset it. For `roots run`, pass `--effort <level>`.
 
 Other options: `--worktree`, `--attach <file>`, `--json` (events for scripts) and `--quiet`.

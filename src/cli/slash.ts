@@ -15,6 +15,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "model", args: "[id]", description: "Pick a model from every agent's list, or set one by id" },
   { name: "models", description: "Pick a model of the current agent" },
   { name: "effort", args: "[level]", description: "Pick an effort level, or use default to reset" },
+  { name: "notify", args: "[on|off|bell]", description: "Set turn notifications or check the current setting" },
   { name: "access", args: "[level]", description: "What the agent may do without asking: ask, edits, auto, full" },
 
   { name: "new", description: "Start a new session (a working one continues in the background)" },
