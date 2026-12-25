@@ -82,7 +82,7 @@ export const AUTH_METHODS: Record<DriverId, AuthMethodSpec[]> = {
       label: "Cursor account (cursor_login via `agent login`, opt-in)",
       mode: "subscription",
       compliance: "unclear",
-      evidence: `${DOC}#grok-build-cursor — Cursor became Grok Build on 2026-11-30. The old ACP page (cursor.com/docs/cli/acp) now redirects to docs.grok.com/build/cli/headless-scripting#acp, and the quotes that allowed cursor_login are gone.`,
+      evidence: `${DOC}#grok-build-cursor — Cursor became Grok Build on 2026-11-30. The old ACP page (cursor.com/docs/cli/acp) now redirects to docs.grok.com/build/cli/headless-scripting#acp, and the quotes that allowed cursor_login are gone. Cursor's acceptable use policy (https://cursor.com/acceptable-use-policy, updated 2026-08-11) bars "Accessing the Service through automated or non-human means" and names no exception for the CLI.`,
       notes: "Off by default. Requires explicit opt-in.",
     },
   ],
@@ -116,11 +116,11 @@ export const AUTH_METHODS: Record<DriverId, AuthMethodSpec[]> = {
     },
     {
       id: "antigravity_login",
-      label: "Antigravity sign-in (your own `agy` login, opt-in)",
+      label: "Antigravity sign-in (your own `agy` login)",
       mode: "subscription",
-      compliance: "unclear",
-      evidence: `${DOC}#antigravity — the terms allow wrapping the unmodified harness through ACP but prohibit "using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime". A repository collaborator's reply of 2026-11-12 (google-antigravity/antigravity-cli#1493) allows interactive clients where a human drives the session, but not autonomous or background use.`,
-      notes: "Off by default. Roots never authenticates for you: agy reuses its own login. Live-unverified.",
+      compliance: "permitted",
+      evidence: `${DOC}#antigravity — Antigravity terms, read 2026-12-24 (https://antigravity.google/terms): "running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode [...] is permitted". Prohibited: using its credentials outside the official runtime, a "raw model proxy for an external agent loop", and sharing accounts.`,
+      notes: "Roots never authenticates for you: agy reuses its own login. Roots starts only the `agy` on your PATH. Live-unverified.",
     },
   ],
   opencode: [
@@ -324,15 +324,6 @@ export function evaluateOpencodeModel(
   // Fail closed: any OAuth credential for this provider counts, even next to an API key.
   if (forProvider.some(subscriptionish)) return reasonFor(provider);
   return { allowed: true };
-}
-
-/**
- * Why a login must not be used for work nobody is driving (schedules, pull request watch, goals, tasks from another agent),
- * or undefined when it may. Google allows its sign-in in other clients only while a person drives the session.
- */
-export function unattendedRefusal(instance: AgentInstanceConfig): string | undefined {
-  if ((instance.authMethodId ?? defaultAuthMethodId(instance.driverId)) !== "antigravity_login") return undefined;
-  return `${instance.displayName} uses the Antigravity sign-in, which Google allows only while you drive the session yourself. Use a Gemini API key for work that runs by itself: roots auth use ${instance.id} gemini_api_key --confirm-billing-change`;
 }
 
 /** Decide whether an instance may run with its selected auth method. */

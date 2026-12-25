@@ -1,5 +1,4 @@
 /** Work that starts without a keypress, while Roots runs: scheduled prompts and watched pull requests. */
-import { unattendedRefusal } from "../core/compliance.ts";
 import { getPr, diffPrState, type PrInfo } from "../core/hosting.ts";
 import { ACCESS_LEVELS, type AccessLevel } from "../core/types.ts";
 import type { SessionPool } from "../core/pool.ts";
@@ -26,23 +25,15 @@ export class WatchStore {
   }
 }
 
-function assertUnattended(pool: SessionPool, instanceId: string | null | undefined) {
-  const inst = instanceId ? pool.current.config.getInstance(instanceId) : undefined;
-  const no = inst && unattendedRefusal(inst);
-  if (no) throw new Error(no);
-}
-
 /** Others can write on a pull request, so what it starts must not run with full access while nobody looks. */
 export function assertWatchable(pool: SessionPool, row: { access: string; activeInstanceId: string | null }) {
   if (row.access === "full") throw new Error("A watched pull request cannot start work with full access, because other people can write on it. Use /access edits or /access auto first.");
-  assertUnattended(pool, row.activeInstanceId);
 }
 
 /** Start one schedule now, in its own session. */
 export async function startSchedule(pool: SessionPool, row: ScheduleRow, dataDir: string): Promise<string> {
   const { repos, config } = pool.current;
   const instanceId = row.instanceId ?? config.lastInstanceId ?? config.listInstances()[0]?.id;
-  assertUnattended(pool, instanceId);
   const wt = row.useWorktree ? await createWorktree({ repo: row.projectPath, dataDir, name: row.name }) : undefined;
   const access = (ACCESS_LEVELS as readonly string[]).includes(row.access) ? (row.access as AccessLevel) : "ask";
   const s = repos.sessions.create(wt?.path ?? row.projectPath, row.name, instanceId, row.modelId ?? (instanceId ? config.lastModelByInstance[instanceId] : undefined), {

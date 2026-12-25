@@ -267,17 +267,6 @@ describe("schedules and watched pull requests", () => {
     expect(t.repos.schedules.list()[0]!.nextRunAt).toBe(2000 + 3_600_000);
     await pool.dispose();
   });
-  test("a sign-in that needs a person is refused for work that runs by itself", async () => {
-    const t = await start();
-    t.repos.instances.upsert({ id: "agy", driverId: "antigravity", displayName: "AG", authMethodId: "antigravity_login", optedInAuthMethods: ["antigravity_login"] });
-    t.config.reload();
-    t.repos.schedules.create({ name: "s", projectPath: "/tmp/proj", prompt: "x", rule: "every 1h", instanceId: "agy", nextRunAt: 1 });
-    const pool = new SessionPool(t.ctl);
-    await new Automation(pool, tmpdir(), () => {}).runDue(5);
-    expect(t.repos.schedules.list()[0]!.lastResult).toContain("only while you drive the session");
-    expect(t.repos.sessions.list().length).toBe(1);
-    await pool.dispose();
-  });
   test("a failed check wakes the session; a merge ends the watch", async () => {
     const t = await start();
     const pool = new SessionPool(t.ctl);

@@ -4,7 +4,7 @@
  * start further tasks, and a task never gets a higher access level than the session that started it.
  */
 import { createInterface } from "node:readline";
-import { checkAuthAllowed, unattendedRefusal } from "../core/compliance.ts";
+import { checkAuthAllowed } from "../core/compliance.ts";
 import { ROOTS_SERVER } from "../core/mcp.ts";
 import { ACCESS_LEVELS, type AccessLevel, type SharedMcpServer } from "../core/types.ts";
 import { create as createWorktree } from "../core/worktrees.ts";
@@ -65,7 +65,7 @@ export async function serveTasks(parentId: string, dataDir: string, dbPath: stri
     if (!parent) throw new Error("The session that owns this server no longer exists.");
     const config = new ConfigService(repos.instances, repos.prefs); // read fresh: logins and agents can change
     if (name === "list_agents") {
-      const l = config.listInstances().filter((i) => i.enabled !== false && checkAuthAllowed(i).allowed && !unattendedRefusal(i));
+      const l = config.listInstances().filter((i) => i.enabled !== false && checkAuthAllowed(i).allowed);
       return l.map((i) => `${i.id} - ${i.displayName}${config.lastModelByInstance[i.id] ? ` (model ${config.lastModelByInstance[i.id]})` : ""}`).join("\n") || "No agent is ready.";
     }
     if (name === "start_task") {
@@ -74,8 +74,7 @@ export async function serveTasks(parentId: string, dataDir: string, dbPath: stri
       if (!prompt) throw new Error("prompt is empty.");
       if (!inst || inst.enabled === false) throw new Error(`Unknown agent "${String(a.agent)}". Call list_agents.`);
       const gate = checkAuthAllowed(inst);
-      const no = gate.allowed ? unattendedRefusal(inst) : gate.reason;
-      if (no) throw new Error(no);
+      if (!gate.allowed) throw new Error(gate.reason);
       if (running.size >= MAX_RUNNING) throw new Error(`${MAX_RUNNING} tasks already run. Wait for one to finish.`);
       const access = (ACCESS_LEVELS as readonly string[]).includes(parent.access) ? (parent.access as AccessLevel) : "ask";
       const home = parent.homePath ?? parent.projectPath;

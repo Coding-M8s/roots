@@ -135,7 +135,6 @@ roots auth optin grok grok_login
 ```sh
 agy login
 roots auth use antigravity antigravity_login --confirm-billing-change
-roots auth optin antigravity antigravity_login
 ```
 
 To go back to an API key, use the key method of that agent:
