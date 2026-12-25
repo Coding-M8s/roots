@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AUTH_METHODS, checkAuthAllowed, defaultAuthMethodId } from "../../src/core/compliance.ts";
-import { agyVersionProblem, antigravityDriver, createAntigravityAdapter, parseAgyVersion, STRIPPED_ENV } from "../../src/harnesses/antigravity/index.ts";
+import { agyLaunchProblem, agyVersionProblem, antigravityDriver, createAntigravityAdapter, parseAgyVersion, STRIPPED_ENV } from "../../src/harnesses/antigravity/index.ts";
 import { allDrivers } from "../../src/harnesses/index.ts";
 import type { AgentInstanceConfig } from "../../src/core/types.ts";
 import { collect, memCtx } from "./helpers.ts";
@@ -8,7 +8,7 @@ import { fakeAuthAgent } from "./authFake.ts";
 
 // agy is not installed here: everything below runs against fakes (live-unverified).
 const keyInst: AgentInstanceConfig = { id: "antigravity", driverId: "antigravity", displayName: "Antigravity", authMethodId: "gemini_api_key", executable: "/bin/sh" };
-const loginInst: AgentInstanceConfig = { ...keyInst, authMethodId: "antigravity_login", optedInAuthMethods: ["antigravity_login"] };
+const loginInst: AgentInstanceConfig = { ...keyInst, authMethodId: "antigravity_login", executable: undefined };
 const opts = { rootsSessionId: "rs", cwd: "/tmp" };
 const OK = { runVersion: async () => "agy 1.5.22\n" };
 
@@ -22,7 +22,7 @@ function mk(
 ) {
   const fake = fakeAuthAgent(advertised, setup, fakeOpts);
   let spec: { command: string; args: string[]; env: Record<string, string | undefined> } | undefined;
-  const ad = createAntigravityAdapter(instance, memCtx(secrets), { transportFactory: (s) => ((spec = s), fake.transport) }, deps);
+  const ad = createAntigravityAdapter(instance, memCtx(secrets), { executables: ["sh"], transportFactory: (s) => ((spec = s), fake.transport) }, deps);
   return { fake, ad, spec: () => spec! };
 }
 
@@ -52,13 +52,12 @@ describe("antigravity driver registration", () => {
     expect(antigravityDriver).toMatchObject({ id: "antigravity", displayName: "Antigravity", executables: ["agy"], defaultAuthMethodId: "gemini_api_key" });
     expect(allDrivers.map((d) => d.id)).toContain("antigravity");
   });
-  test("compliance: key permitted (default), login unclear and opt-in", () => {
+  test("compliance: key is the default, login needs no opt-in", () => {
     expect(AUTH_METHODS.antigravity.map((m) => [m.id, m.compliance, m.mode, m.secretName])).toEqual([
       ["gemini_api_key", "permitted", "api_key", "GEMINI_API_KEY"],
-      ["antigravity_login", "unclear", "subscription", undefined],
+      ["antigravity_login", "permitted", "subscription", undefined],
     ]);
     expect(defaultAuthMethodId("antigravity")).toBe("gemini_api_key");
-    expect(checkAuthAllowed({ ...keyInst, authMethodId: "antigravity_login" }).allowed).toBe(false);
     expect(checkAuthAllowed(loginInst).allowed).toBe(true);
   });
 });
@@ -109,11 +108,13 @@ describe("antigravity adapter over fakes", () => {
     await expect(o.ad.createSession(opts)).rejects.toThrow("boom");
   });
 
-  test("antigravity_login not opted in: no process starts", async () => {
-    const t = mk({ ...loginInst, optedInAuthMethods: [] });
-    const events = await collect(t.ad.execute({ rootsSessionId: "rs", instanceId: "antigravity", nativeSessionId: "s", cwd: "/tmp" }, { turnId: "t", prompt: "x" }, new AbortController().signal));
-    expect(events.map((e) => e.type)).toEqual(["turn.started", "execution.error"]);
-    expect(t.fake.received).toEqual([]);
+  test("a changed program with the sign-in, or a refused flag, never starts", async () => {
+    for (const inst of [{ ...loginInst, executable: "/opt/other/agy" }, { ...loginInst, args: ["--output-format=json"] }, { ...keyInst, args: ["--dangerously-skip-permissions"] }]) {
+      const t = mk(inst);
+      expect(agyLaunchProblem(inst, inst.authMethodId!)).not.toBeNull();
+      await expect(t.ad.createSession(opts)).rejects.toThrow();
+      expect(t.fake.received).toEqual([]);
+    }
   });
 
   test("missing GEMINI_API_KEY is not ready", async () => {

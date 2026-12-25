@@ -1,7 +1,7 @@
 /** Shell commands for shared tools: usage, MCP servers, tasks between agents, schedules, health check. */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { checkAuthAllowed, unattendedRefusal } from "../core/compliance.ts";
+import { checkAuthAllowed } from "../core/compliance.ts";
 import { git, repoRoot } from "../core/git.ts";
 import { McpStore, parseVar, type McpEntry } from "../core/mcp.ts";
 import { SessionPool } from "../core/pool.ts";
@@ -145,8 +145,6 @@ export async function cmdSchedule(a: ParsedArgs): Promise<number> {
           const agent = flagStr(a, "agent") ?? cfg.lastInstanceId;
           if (agent && !cfg.getInstance(agent)) return fail(`Unknown agent "${agent}".`);
           const inst = agent ? cfg.getInstance(agent) : undefined;
-          const no = inst && unattendedRefusal(inst);
-          if (no) return fail(no);
           const method = inst && checkAuthAllowed(inst).method;
           if (method?.compliance === "unclear") out(`Note: ${method.label} is a login its provider does not clearly permit in other apps. Work that runs by itself can raise the risk to your account.`);
           const row = schedules.create({ name: flagStr(a, "name") ?? prompt.replace(/\s+/g, " ").slice(0, 40), prompt, rule: first, projectPath: await projectOf(a), instanceId: agent ?? null, modelId: flagStr(a, "model") ?? null, access, useWorktree: flagBool(a, "worktree") ? 1 : 0, nextRunAt: nextRun(rule, Date.now()) });
