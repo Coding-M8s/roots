@@ -3,7 +3,7 @@
 #
 # Downloads a published Roots release for this machine, verifies its checksum,
 # and installs the program. Supported: Linux x86_64 and arm64 (glibc) and macOS
-# on Apple Silicon. Windows is not supported yet.
+# on Apple Silicon. On Windows it runs in WSL only.
 #
 # Environment:
 #   ROOTS_VERSION       Release tag to install, such as v0.1.0. Default: latest.
@@ -65,7 +65,7 @@ roots_install() {
         *) fail "macOS $arch is not supported. Roots has a build for Apple Silicon only." ;;
       esac
       ;;
-    MINGW* | MSYS* | CYGWIN*) fail "Windows is not supported yet." ;;
+    MINGW* | MSYS* | CYGWIN*) fail "Roots does not run on Windows itself. Use WSL: run this line in your Linux system there." ;;
     *) fail "$os is not supported. Roots has builds for Linux and macOS." ;;
   esac
 

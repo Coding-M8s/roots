@@ -16,7 +16,7 @@ Roots is in beta.
 curl -fsSL https://github.com/Coding-M8s/roots/releases/latest/download/install.sh | sh
 ```
 
-For Linux (x64, arm64) and macOS (Apple Silicon). Windows is not supported yet. You need Git and one agent. Run the same line again to update.
+For Linux (x64, arm64) and macOS (Apple Silicon). On Windows, use WSL. You need Git and one agent. Run the same line again to update.
 
 ## Connect one agent
 
