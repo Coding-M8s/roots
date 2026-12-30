@@ -43,7 +43,7 @@ export function WelcomeScreen({ info }: { info: BannerInfo }) {
           <Text>{info.model}</Text>
         </Text>
         {info.auth ? <Text dimColor wrap="truncate-end">{billingLabel(info.billing)} {info.auth}</Text> : null}
-        <Text dimColor>/help for commands · /agent to switch</Text>
+        <Text dimColor>/help for commands · /agent to switch{info.auth.startsWith("ready") ? "" : " · roots setup to connect"}</Text>
       </Box>
     </Box>
   );

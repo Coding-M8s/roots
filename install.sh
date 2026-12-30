@@ -164,7 +164,7 @@ roots_install() {
     say "Remove it, or put $install_dir earlier on your PATH."
   fi
 
-  say "Next, type: roots agents"
+  say "Next, type: roots setup"
 }
 
 roots_install

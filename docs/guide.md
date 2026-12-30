@@ -6,7 +6,7 @@ This is the long reference. To install and start Roots, read the [README](../REA
 
 You need only one agent. You can add more agents later.
 
-Each agent has its own command-line program. Install that program first. Then use **one** row:
+Each agent has its own command-line program. Install that program first. Then run `roots setup` and answer the questions. To do it by hand, use **one** row:
 
 | Agent | Program | Connection | Who bills you |
 |---|---|---|---|
@@ -38,7 +38,11 @@ To sign in, type `/login` in Roots. It lists each agent and who it is signed in 
 > A provider can restrict your account, and Roots cannot prevent that.
 > An API key is the safe choice. Read [the evidence](provider-compliance.md) before you continue.
 
-If you accept the risk, do these steps for one agent:
+If you accept the risk, run `roots setup`. Select the agent, then "Your plan login". Roots shows the evidence and asks you to type `yes`. It asks again before it changes who bills you.
+
+#### By hand
+
+Do these steps for one agent:
 
 1. Log in with the agent's own program.
 2. Select the login.

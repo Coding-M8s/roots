@@ -8,8 +8,9 @@ import { remove as removeCheckpoints } from "../core/checkpoints.ts";
 import { repoRoot } from "../core/git.ts";
 import { create as createWorktree } from "../core/worktrees.ts";
 import { ACCESS_LEVELS, type AccessLevel } from "../core/types.ts";
+import { OPTIN_PROMPT, optinNotice, readHidden, storeKey } from "./auth.ts";
 import { exportMarkdown } from "./sessionCommands.ts";
-import { AUTH_METHODS, RISK_NOTICE, checkAuthAllowed, findAuthMethod } from "../core/compliance.ts";
+import { AUTH_METHODS, checkAuthAllowed, findAuthMethod } from "../core/compliance.ts";
 import type { AgentEvent, PermissionOption } from "../core/types.ts";
 import { flagBool, flagStr, type ParsedArgs } from "./args.ts";
 import { accountText, agentBilling, agentStatus, billingLabel, cwdName, relTime, table } from "./format.ts";
@@ -45,6 +46,7 @@ Usage
   roots host [<server> github|gitlab|-]   say which kind a self-hosted server is
   roots schedule ...                   prompts that run by themselves (roots schedule help)
   roots doctor [--vacuum]              check the installation
+  roots setup [agent]                  connect an agent: answer a few questions
   roots login [agent]                  show who each agent is signed in as, or run the agent's own sign-in command
   roots auth [status]
   roots auth use <instance> <methodId> [--confirm-billing-change]
@@ -191,33 +193,6 @@ export async function cmdSessions(a: ParsedArgs): Promise<number> {
 // auth
 // ---------------------------------------------------------------------------
 
-function readHidden(prompt: string): Promise<string> {
-  return new Promise((resolve) => {
-    const stdin = process.stdin;
-    process.stderr.write(prompt);
-    let buf = "";
-    stdin.setRawMode?.(true);
-    stdin.resume();
-    stdin.setEncoding("utf8");
-    const onData = (d: string) => {
-      for (const ch of d) {
-        if (ch === "\r" || ch === "\n" || ch === "\u0004") { done(); return; }
-        if (ch === "\u0003") { buf = ""; done(); return; }
-        if (ch === "\u007f" || ch === "\b") buf = buf.slice(0, -1);
-        else buf += ch;
-      }
-    };
-    const done = () => {
-      stdin.off("data", onData);
-      stdin.setRawMode?.(false);
-      stdin.pause();
-      process.stderr.write("\n");
-      resolve(buf);
-    };
-    stdin.on("data", onData);
-  });
-}
-
 async function readAllStdin(): Promise<string> {
   let s = "";
   for await (const c of process.stdin) s += c;
@@ -277,10 +252,10 @@ export async function cmdAuth(a: ParsedArgs): Promise<number> {
       if (sub === "optout") { cfg.optOut(id, methodId); out(`Opted out of ${methodId} for ${id}.`); return EXIT.ok; }
       if (m.compliance === "restricted") { err(`${m.label} is restricted by provider terms; opt-in is not possible.`); return EXIT.blocked; }
       if (m.compliance === "permitted") { out(`${m.label} is already permitted; no opt-in needed.`); return EXIT.ok; }
-      out([`Method:     ${m.label} (${m.id}) ${billingLabel(m.mode)}`, `Compliance: ${m.compliance}`, `Evidence:   ${m.evidence}`, m.notes ? `Notes:      ${m.notes}` : "", "", RISK_NOTICE, ""].filter((l, i, arr) => l || arr[i - 1] !== "").join("\n"));
+      out(optinNotice(m));
       if (!flagBool(a, "i-understand")) {
         if (!process.stdin.isTTY) { err("Opt-in needs an interactive confirmation (type yes) or --i-understand."); return EXIT.error; }
-        const ans = (await ask('Type "yes" to opt in: ')).trim();
+        const ans = (await ask(OPTIN_PROMPT)).trim();
         if (ans !== "yes") { err("Not opted in."); return EXIT.error; }
       }
       cfg.optIn(id, methodId);
@@ -309,7 +284,8 @@ export async function cmdAuth(a: ParsedArgs): Promise<number> {
       if (!name || !knownSecrets().includes(name)) { err(`Usage: roots auth set-key <SECRET_NAME>\nKnown names: ${knownSecrets().join(", ")}`); return EXIT.error; }
       const value = await readSecretValue(name);
       if (!value) { err("No key provided; nothing stored."); return EXIT.error; }
-      try { await rt.secrets.set(name, value); } catch (e) { err(`Could not store the key in the OS keychain: ${e instanceof Error ? e.message : e}`); return EXIT.error; }
+      const problem = await storeKey(rt.secrets, name, value);
+      if (problem) { err(problem); return EXIT.error; }
       out(`Stored ${name} in the OS keychain.`);
       return EXIT.ok;
     }

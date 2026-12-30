@@ -56,7 +56,7 @@ export function loginRow(a: AgentView): LoginRow {
   if (!a.availability || !a.auth) return { state: "checking", text: "checking …", run: false };
   if (a.auth.ready) return { state: "ready", text: ["signed in", accountText(a.auth)].filter(Boolean).join(" · "), run: true };
   const secret = findAuthMethod(a.driverId as DriverId, a.auth.methodId)?.secretName;
-  if (secret) return { state: "key", text: "key missing", detail: `Set it with: roots auth set-key ${secret}`, run: false };
+  if (secret) return { state: "key", text: "key missing", detail: `Connect it with: roots setup ${a.instanceId}`, run: false };
   return { state: "signin", text: "not signed in", detail: a.auth.detail, run: true };
 }
 

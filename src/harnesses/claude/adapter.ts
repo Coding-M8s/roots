@@ -98,7 +98,7 @@ export interface ClaudeAdapterOptions {
 }
 
 export const NO_KEY_DETAIL =
-  "ANTHROPIC_API_KEY not set — run `roots auth set-key ANTHROPIC_API_KEY`. Claude Code login is an opt-in alternative (see README); the API key is the recommended method.";
+  "ANTHROPIC_API_KEY not set. Run `roots setup claude`.";
 
 export function permissionOptions(): PermissionOption[] {
   return [

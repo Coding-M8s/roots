@@ -20,16 +20,11 @@ For Linux (x64, arm64) and macOS (Apple Silicon). Windows is not supported yet. 
 
 ## Connect one agent
 
-| Agent | Program | Connection | Who bills you |
-|---|---|---|---|
-| Claude Code | `claude` | Run `roots auth set-key ANTHROPIC_API_KEY` | Anthropic, for each use |
-| Codex | `codex` | Run `roots auth set-key OPENAI_API_KEY` | OpenAI, for each use |
-| Grok Build (Cursor) | `cursor-agent` | Run `roots auth set-key CURSOR_API_KEY` | Cursor |
-| Grok Build (xAI CLI) | `grok` | Run `roots auth set-key XAI_API_KEY` | xAI, for each use |
-| Antigravity | `agy` 1.5.1 or later | Run `roots auth set-key GEMINI_API_KEY` | Google, for each use |
-| OpenCode | `opencode` | Set up your provider in OpenCode | Your OpenCode provider |
+1. Install the program of your agent: `claude`, `codex`, `cursor-agent`, `grok`, `agy` or `opencode`.
+2. Run `roots setup`.
+3. Answer the questions.
 
-Run `roots agents`. `ready` means that you can use the agent. To use your plan instead of an API key, read [plan logins](docs/guide.md#use-your-plan-not-an-api-key).
+To see who bills you, or to use the manual commands, read [connect an agent](docs/guide.md#connect-an-agent).
 
 ## Start
 
@@ -64,7 +59,7 @@ Roots never reads the login files of your agents. It keeps conversations on your
 |---|---|
 | `roots: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`. Add that line to `~/.zshrc` or `~/.bashrc`. |
 | `INSTALLED` shows `no` | Install the program of that agent. Open a new terminal. |
-| `AUTH` shows `not ready` | Read the `NOTE` column. Then connect the agent again. |
+| `AUTH` shows `not ready` | Read the `NOTE` column. Then run `roots setup`. |
 
 For other problems, run `roots doctor`, or read [the guide](docs/guide.md#fix-a-problem).
 
