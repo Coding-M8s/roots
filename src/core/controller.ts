@@ -587,7 +587,7 @@ export class RootsController {
     const choice = this.shortTextChoice();
     if (!choice || signal?.aborted) return undefined;
     const instance = this.deps.instances.get(choice.instanceId);
-    if (!instance || instance.enabled === false || unattendedRefusal(instance)) return undefined;
+    if (!instance || instance.enabled === false) return undefined;
     const gate = checkAuthAllowed(instance);
     if (!gate.allowed || gate.method.id !== choice.authMethodId) return undefined;
     const abort = new AbortController();
