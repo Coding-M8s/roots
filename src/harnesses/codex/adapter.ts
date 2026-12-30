@@ -101,11 +101,20 @@ const PLAN_CONFIG = {
 };
 
 /**
- * Codex still lists a switched-off server, marked "disabled". A planning thread accepts only that:
- * any other or unknown state, or anything to call or read, refuses the plan.
+ * The protocol lets Codex list a server with the state "disabled". A planning thread accepts only that
+ * (not yet checked against a real Codex): any other or unknown state, or anything to call or read,
+ * refuses the plan.
  */
 function mcpServerOff(s: any): boolean {
   return s?.runtimeStatus === "disabled" && !Object.keys(s.tools ?? {}).length && !s.resources?.length && !s.resourceTemplates?.length;
+}
+
+const MCP_STATES = ["notStarted", "starting", "connected", "authenticationRequired", "failed", "cancelled", "disabled", null];
+
+/** Which servers stopped a plan: cleaned names and known states only, never anything else Codex said. */
+function mcpNames(list: any[]): string {
+  const shown = list.slice(0, 3).map((s) => `${String(s?.name).replace(/[^\w.-]/g, "").slice(0, 32)}: ${MCP_STATES.includes(s?.runtimeStatus) ? s.runtimeStatus : "unknown"}`);
+  return ` (${shown.join(", ")}${list.length > 3 ? `, and ${list.length - 3} more` : ""})`;
 }
 
 /** Roots shared MCP servers -> Codex `config.mcp_servers`. Values go over JSON-RPC, never argv. */
@@ -1094,6 +1103,7 @@ export class CodexAdapter implements AgentAdapter {
     if (plan) {
       // Codex errors can quote server settings, so only these fixed words are ever shown.
       let step = "open a read-only thread";
+      let found = "";
       try {
         const effective = await peer.request("config/read", { cwd: session.cwd, includeLayers: false });
         const configuredServers = Object.keys(effective.config?.mcp_servers ?? {});
@@ -1116,12 +1126,17 @@ export class CodexAdapter implements AgentAdapter {
         let cursor: string | undefined;
         for (let page = 0; page === 0 || cursor; page++) {
           const mcp: any = await peer.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly", ...(cursor ? { cursor } : {}) });
-          if (page >= 20 || !Array.isArray(mcp?.data) || !mcp.data.every(mcpServerOff)) throw new Error(step);
+          if (page >= 20 || !Array.isArray(mcp?.data)) throw new Error(step);
+          const on = mcp.data.filter((s: unknown) => !mcpServerOff(s));
+          if (on.length) {
+            found = mcpNames(on);
+            throw new Error(step);
+          }
           cursor = mcp.nextCursor ?? undefined;
         }
       } catch {
         if (threadId && threadId !== session.nativeSessionId) void peer.request("thread/unsubscribe", { threadId }).catch(() => {});
-        yield wrap({ type: "execution.error", message: `Plan not started: Codex did not ${step}. Use Claude for the plan: type /agent claude, then /plan again.`, recoverable: false });
+        yield wrap({ type: "execution.error", message: `Plan not started: Codex did not ${step}${found}. Use Claude for the plan: type /agent claude, then /plan again.`, recoverable: false });
         return;
       }
     }

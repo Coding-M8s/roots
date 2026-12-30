@@ -585,7 +585,8 @@ describe("codex access, steer, questions, attachments, usage", () => {
       for (const bad of [...live, { ...off, ...secret, tools: { write: { name: "write" } } }, { ...off, ...secret, resources: [{ name: "r" }] }]) {
         pages = [off, bad];
         const events = await run(ad, { plan: true });
-        expect(events.at(-1)).toMatchObject({ type: "execution.error", message: expect.stringContaining("MCP servers are off. Use Claude") });
+        const state = bad.runtimeStatus === undefined ? "unknown" : bad.runtimeStatus;
+        expect(events.at(-1)).toMatchObject({ type: "execution.error", message: expect.stringContaining(`MCP servers are off (fixture: ${state}). Use Claude`) });
         expect(JSON.stringify(events)).not.toContain("MARKER");
       }
       fail = true;
