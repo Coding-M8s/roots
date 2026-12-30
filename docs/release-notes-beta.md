@@ -36,6 +36,9 @@ Not tested live yet:
 - access levels `auto` and `full`
 - schedules, `/goal` and work between agents
 - pull requests and issues on GitHub and GitLab
+- `/plan` with a real Codex, and with Claude after the latest changes
+- `/notify` and the window title in real terminals
+- `roots setup` with agents other than Claude Code, and with a key store that saves a key
 
 The macOS and Linux arm64 builds are made automatically. They were not tested by hand.
 
