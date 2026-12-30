@@ -137,6 +137,7 @@ interface ProbeCache { ts: number; fp: string; availability: AgentAvailability; 
 /** Changes when the instance's settings change, so a cache made under other settings is ignored. */
 const fingerprint = (inst: AgentInstanceConfig) => String(Bun.hash(JSON.stringify(inst)));
 const FRESH_START = "fresh_start";
+export const FULL_ACCESS_ENDED = "Full access has ended for this session. It now asks before each action. Use /access full to turn it on again.";
 /** Messages an agent should know about: everything after the last /fresh. */
 export function sinceFreshStart(messages: MessageRow[]): MessageRow[] {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -427,14 +428,18 @@ export class RootsController {
     this.loadSession(row);
     return this.state.session!;
   }
-  async resumeSession(id: string): Promise<SessionView> {
+  /** `access` is a level chosen for this opening. Without it, a stored "full" drops to "ask". */
+  async resumeSession(id: string, opts: { access?: AccessLevel } = {}): Promise<SessionView> {
     const row = this.repos.sessions.find(id);
     if (!row) throw new Error(`No session "${id}"`);
     if (row.archivedAt) throw new Error(`Session "${row.title}" is archived. Run /unarchive ${row.id.slice(0, 8)} first.`);
     await this.cancel();
     // Opening a session is the user coming back to it.
     if (row.sleepUntil || row.status === "done") this.repos.sessions.patch(row.id, { sleepUntil: null, status: "active" });
-    this.loadSession(row);
+    const access = opts.access ?? (row.access === "full" ? "ask" : undefined);
+    if (access && access !== row.access) this.repos.sessions.patch(row.id, { access });
+    this.loadSession(access ? { ...row, access } : row);
+    if (!opts.access && row.access === "full") this.system(FULL_ACCESS_ENDED, { code: "access_lowered" });
     return this.state.session!;
   }
   async resumeLatest(projectPath: string): Promise<SessionView | undefined> {
@@ -453,6 +458,7 @@ export class RootsController {
   listSessions(filter?: string | SessionFilter): SessionRow[] { return this.repos.sessions.list(filter); }
   searchSessions(query: string): SessionRow[] { return this.repos.sessions.search(query); }
   renameSession(id: string, title: string) {
+    title = redactSecrets(title);
     this.repos.sessions.rename(id, title);
     if (this.state.session?.id === id) { this.state.session = { ...this.state.session, title }; this.notify(); }
   }
@@ -514,7 +520,7 @@ export class RootsController {
     const live = this.state.activeTurn?.turnId;
     const first = live ? this.state.messages.find((m) => m.turnId === live) : undefined;
     const row = this.repos.sessions.create(sess.projectPath, extra.title ?? `${sess.title} (copy)`, sess.activeInstanceId ?? undefined, sess.activeModelId ?? undefined, {
-      homePath: sess.homePath ?? undefined, branch: sess.branch ?? undefined, baseRef: sess.baseRef ?? undefined, access: sess.access, ...extra,
+      homePath: sess.homePath ?? undefined, branch: sess.branch ?? undefined, baseRef: sess.baseRef ?? undefined, access: sess.access === "full" ? "ask" : sess.access, ...extra,
     });
     this.repos.messages.copy(sess.id, row.id, first ? first.seq - 1 : undefined);
     return row;
@@ -861,7 +867,7 @@ export class RootsController {
     const cancelledEarly = () => { this.synth({ type: "execution.cancelled" }, turnId); this.notify(); };
     const startTitle = () => {
       if (sess.title === "New session") {
-        const title = prompt.replace(/\s+/g, " ").trim().slice(0, 60) || "New session";
+        const title = redactSecrets(prompt).replace(/\s+/g, " ").trim().slice(0, 60) || "New session";
         this.repos.sessions.rename(sess.id, title);
         this.state.session = { ...this.state.session!, title };
         sess = { ...sess, title };

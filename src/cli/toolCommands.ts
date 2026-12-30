@@ -17,6 +17,7 @@ import { editHosts } from "../core/hosting.ts";
 import { THEME_NAMES, noColor, parseTheme } from "./theme.ts";
 import { createRuntime } from "./runtime.ts";
 import { limitsText, schedulesText, usageText } from "./sessionCommands.ts";
+import { redactSecrets } from "../storage/redact.ts";
 import { serveTasks } from "./tasks.ts";
 
 const fail = (e: unknown) => { err(e instanceof Error ? e.message : String(e)); return EXIT.error; };
@@ -147,7 +148,7 @@ export async function cmdSchedule(a: ParsedArgs): Promise<number> {
           const inst = agent ? cfg.getInstance(agent) : undefined;
           const method = inst && checkAuthAllowed(inst).method;
           if (method?.compliance === "unclear") out(`Note: ${method.label} is a login its provider does not clearly permit in other apps. Work that runs by itself can raise the risk to your account.`);
-          const row = schedules.create({ name: flagStr(a, "name") ?? prompt.replace(/\s+/g, " ").slice(0, 40), prompt, rule: first, projectPath: await projectOf(a), instanceId: agent ?? null, modelId: flagStr(a, "model") ?? null, access, useWorktree: flagBool(a, "worktree") ? 1 : 0, nextRunAt: nextRun(rule, Date.now()) });
+          const row = schedules.create({ name: flagStr(a, "name") ?? redactSecrets(prompt).replace(/\s+/g, " ").slice(0, 40), prompt, rule: first, projectPath: await projectOf(a), instanceId: agent ?? null, modelId: flagStr(a, "model") ?? null, access, useWorktree: flagBool(a, "worktree") ? 1 : 0, nextRunAt: nextRun(rule, Date.now()) });
           out(`Scheduled "${row.name}" ${describeRule(rule)}, access: ${access}.`);
           if (access === "ask") out("With access ask, nobody is there to allow changes, so it can only read. Use --access edits to let it change files.");
           if (access === "full") out("Warning: with full access it runs any command while you are away.");

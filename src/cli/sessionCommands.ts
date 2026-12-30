@@ -15,6 +15,7 @@ import { create as createWorktree, remove as removeWorktree } from "../core/work
 import type { NewSession, SessionRow } from "../storage/repositories.ts";
 import { WatchStore, assertWatchable, startSchedule } from "./automation.ts";
 import { agentName, cwdName, findAgent, printable, relTime, table, untilTime } from "./format.ts";
+import { redactSecrets } from "../storage/redact.ts";
 import type { SlashCtx } from "./slashHandlers.ts";
 import { SLASH_COMMANDS } from "./slash.ts";
 
@@ -155,11 +156,14 @@ export function deleteSession(ctx: SlashCtx, row: SessionRow) {
   ctx.open({ kind: "confirm", message: `Delete "${row.title}" and its history?${row.homePath ? ` Its worktree ${row.projectPath} is removed too.` : " Your project files stay."}`, onYes: () => finish(false) });
 }
 
+const COPY_ASKS = "Full access does not carry over. This copy asks before each action.";
+
 async function setSide(ctx: SlashCtx, question: string) {
   const parent = session(ctx.ctl);
-  const row = ctx.ctl.forkSession({ title: `Side: ${question.slice(0, 50) || parent.title}`, kind: "side", parentId: parent.id });
+  const row = ctx.ctl.forkSession({ title: `Side: ${redactSecrets(question).slice(0, 50) || parent.title}`, kind: "side", parentId: parent.id });
   await ctx.pool.open(row.id);
   ctx.say("Side session: the main one is not changed. /back returns, /bring takes the last answer with you.", "dim");
+  if (parent.access === "full") ctx.say(COPY_ASKS, "dim");
   if (question) void ctx.pool.current.submit(question).catch((e) => ctx.say(String(e), "error"));
 }
 
@@ -360,7 +364,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       return true;
     }
     case "worktree": { const [n, base] = arg.split(/\s+/); const row = await worktreeSession(ctx, { name: n || undefined, base: base || undefined }); ctx.say(`New session in its own folder: ${row.projectPath} (branch ${row.branch}).`, "dim"); return true; }
-    case "fork": { const row = ctl.forkSession(arg ? { title: arg } : {}); await ctx.pool.open(row.id); ctx.say("This is a copy. The original session is unchanged. Both use the same files.", "dim"); return true; }
+    case "fork": { const row = ctl.forkSession(arg ? { title: arg } : {}); const full = session(ctl).access === "full"; await ctx.pool.open(row.id); ctx.say(`This is a copy. The original session is unchanged. Both use the same files.${full ? ` ${COPY_ASKS}` : ""}`, "dim"); return true; }
     case "side": await setSide(ctx, arg); return true;
     case "back": case "bring": {
       const s = session(ctl);
@@ -377,7 +381,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       if (targets.length < 2 || !prompt) throw new Error("Usage: /compare claude,codex:gpt-5.5 <prompt>   (each agent works in its own worktree)");
       for (const t of targets) if (!ctl.config.getInstance(t.id)) throw new Error(`Unknown agent "${t.id}".`);
       for (const t of targets) {
-        const row = await worktreeSession(ctx, { name: `${t.id}-${prompt.slice(0, 24)}`, open: false, extra: { title: `${t.id}: ${prompt.slice(0, 50)}`, instanceId: t.id, modelId: t.model ?? ctl.config.lastModelByInstance[t.id] } });
+        const row = await worktreeSession(ctx, { name: `${t.id}-${prompt.slice(0, 24)}`, open: false, extra: { title: `${t.id}: ${redactSecrets(prompt).slice(0, 50)}`, instanceId: t.id, modelId: t.model ?? ctl.config.lastModelByInstance[t.id] } });
         await ctx.pool.startInBackground(row, prompt);
         ctx.say(`${t.id} started: /open ${short(row.id)}`, "dim");
       }
@@ -521,7 +525,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
         const m = /^add\s+"([^"]+)"\s+([\s\S]+)$/.exec(arg);
         if (!m) throw new Error('Usage: /schedule add "daily 09:00" <prompt>   (also "every 2h", "weekdays 09:00", "once 2026-12-24T09:00")');
         const rule = parseRule(m[1]!);
-        const row = repos.schedules.create({ name: m[2]!.replace(/\s+/g, " ").slice(0, 40), projectPath: home(s), prompt: m[2]!, rule: m[1]!, instanceId: s.activeInstanceId, modelId: s.activeModelId, access: s.access === "full" ? "ask" : s.access, nextRunAt: nextRun(rule, Date.now()) });
+        const row = repos.schedules.create({ name: redactSecrets(m[2]!).replace(/\s+/g, " ").slice(0, 40), projectPath: home(s), prompt: m[2]!, rule: m[1]!, instanceId: s.activeInstanceId, modelId: s.activeModelId, access: s.access === "full" ? "ask" : s.access, nextRunAt: nextRun(rule, Date.now()) });
         ctx.say(`Scheduled ${describeRule(rule)} with ${agentName(ctl.getState(), s.activeInstanceId)}, access: ${row.access}. It runs while Roots is open, or with: roots schedule serve`, "dim");
         return true;
       }
