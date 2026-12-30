@@ -552,6 +552,52 @@ describe("codex access, steer, questions, attachments, usage", () => {
     }
   });
 
+  test("planning starts only when every listed MCP server is off, and never shows its details", async () => {
+    const off = { name: "fixture", runtimeStatus: "disabled", tools: {}, resources: [], resourceTemplates: [] };
+    const secret = { httpOrigin: "https://MARKER.invalid", toolsError: "MARKER" };
+    let pages: unknown[] = [];
+    let fail = false;
+    const srv = fakeCodexServer((msg, s) => {
+      if (msg.method === "account/read") return { account: { type: "apiKey" } };
+      if (msg.method === "config/read") {
+        if (fail) return { __error: { code: -32000, message: "bad server MARKER" } };
+        return { config: { mcp_servers: { fixture: {} } } };
+      }
+      if (msg.method === "thread/start") return { thread: { id: "plan-thread" }, approvalPolicy: "never", sandbox: { type: "readOnly", networkAccess: false } };
+      if (msg.method === "mcpServerStatus/list") {
+        const i = Number(msg.params.cursor ?? 0);
+        return { data: [pages[i]], nextCursor: i + 1 < pages.length ? String(i + 1) : null };
+      }
+      if (msg.method === "turn/start") {
+        s.send({ method: "turn/completed", params: T("plan-thread") });
+        return { turn: { id: "tu1" } };
+      }
+      return {};
+    });
+    const ad = await adapter(srv);
+    const turns = () => srv.received.filter((m) => m.method === "turn/start").length;
+    try {
+      pages = [off, off];
+      expect((await run(ad, { plan: true })).at(-1)?.type).toBe("turn.completed");
+      expect(turns()).toBe(1);
+      const live = ["notStarted", "starting", "connected", "authenticationRequired", "failed", "cancelled", null, undefined]
+        .map((runtimeStatus) => ({ ...off, ...secret, runtimeStatus }));
+      for (const bad of [...live, { ...off, ...secret, tools: { write: { name: "write" } } }, { ...off, ...secret, resources: [{ name: "r" }] }]) {
+        pages = [off, bad];
+        const events = await run(ad, { plan: true });
+        expect(events.at(-1)).toMatchObject({ type: "execution.error", message: expect.stringContaining("MCP servers are off. Use Claude") });
+        expect(JSON.stringify(events)).not.toContain("MARKER");
+      }
+      fail = true;
+      const events = await run(ad, { plan: true });
+      expect(events.at(-1)?.type).toBe("execution.error");
+      expect(JSON.stringify(events)).not.toContain("MARKER");
+      expect(turns()).toBe(1);
+    } finally {
+      await ad.dispose();
+    }
+  });
+
   test("capabilities", async () => {
     const ad = await adapter(server());
     expect(await ad.getCapabilities()).toMatchObject({ images: true, steer: true, compact: true, accessEnforcedBy: "agent", accessLevels: ["ask", "edits", "auto", "full"] });

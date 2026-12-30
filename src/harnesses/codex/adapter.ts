@@ -100,6 +100,14 @@ const PLAN_CONFIG = {
   web_search: "disabled",
 };
 
+/**
+ * Codex still lists a switched-off server, marked "disabled". A planning thread accepts only that:
+ * any other or unknown state, or anything to call or read, refuses the plan.
+ */
+function mcpServerOff(s: any): boolean {
+  return s?.runtimeStatus === "disabled" && !Object.keys(s.tools ?? {}).length && !s.resources?.length && !s.resourceTemplates?.length;
+}
+
 /** Roots shared MCP servers -> Codex `config.mcp_servers`. Values go over JSON-RPC, never argv. */
 export function mcpConfig(list: SharedMcpServer[] | undefined): Record<string, unknown> | undefined {
   if (!list?.length) return undefined;
@@ -1084,6 +1092,8 @@ export class CodexAdapter implements AgentAdapter {
     const plan = request.plan === true;
     let threadId = session.nativeSessionId;
     if (plan) {
+      // Codex errors can quote server settings, so only these fixed words are ever shown.
+      let step = "open a read-only thread";
       try {
         const effective = await peer.request("config/read", { cwd: session.cwd, includeLayers: false });
         const configuredServers = Object.keys(effective.config?.mcp_servers ?? {});
@@ -1098,16 +1108,20 @@ export class CodexAdapter implements AgentAdapter {
           serviceName: "roots",
         });
         threadId = res.thread.id;
+        step = "confirm a read-only thread";
         if (res.sandbox?.type !== "readOnly" || res.sandbox.networkAccess !== false || res.approvalPolicy !== "never") {
-          throw new Error("Codex did not confirm read-only planning with no approvals.");
+          throw new Error(step);
         }
-        const mcp = await peer.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly" });
-        if (!Array.isArray(mcp?.data) || mcp.data.length || mcp.nextCursor) {
-          throw new Error("Codex did not confirm that planning has no MCP servers.");
+        step = "confirm that its MCP servers are off";
+        let cursor: string | undefined;
+        for (let page = 0; page === 0 || cursor; page++) {
+          const mcp: any = await peer.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly", ...(cursor ? { cursor } : {}) });
+          if (page >= 20 || !Array.isArray(mcp?.data) || !mcp.data.every(mcpServerOff)) throw new Error(step);
+          cursor = mcp.nextCursor ?? undefined;
         }
-      } catch (e) {
+      } catch {
         if (threadId && threadId !== session.nativeSessionId) void peer.request("thread/unsubscribe", { threadId }).catch(() => {});
-        yield wrap({ type: "execution.error", message: errMsg(e), recoverable: false });
+        yield wrap({ type: "execution.error", message: `Plan not started: Codex did not ${step}. Use Claude for the plan: type /agent claude, then /plan again.`, recoverable: false });
         return;
       }
     }

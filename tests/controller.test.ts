@@ -78,8 +78,10 @@ describe("turns", () => {
     const capabilities = a.getCapabilities.bind(a);
     a.getCapabilities = async () => ({ ...await capabilities(), plan: true });
     const s = await ctl.newSession(NOW, { instanceId: "mock-a", access: "full" });
+    expect(ctl.getState().session?.access).toBe("full");
     await ctl.draftPlan("Plan the change.");
-    await ctl.submit("Review the tests, too.");
+    await ctl.submit("Review the tests, too.", { attachments: [{ path: "/tmp/notes.txt", kind: "file" }] });
+    expect(a.received[1]?.attachments?.map((f) => f.path)).toEqual(["/tmp/notes.txt"]);
     expect(a.received.map((r) => [r.plan, r.access])).toEqual([[true, "ask"], [true, "ask"]]);
     expect(a.received[1]?.prompt).toContain("Review the file.");
     expect(repos.native.get(s.id, "mock-a")).toBeUndefined();
@@ -114,6 +116,17 @@ describe("turns", () => {
       ctl.setShortText();
       expect(await ctl.suggestShortText("Make a title.", "next prompt")).toBeUndefined();
     } finally { await ctl.dispose(); }
+  });
+
+  test("text in a plan cannot accept it", async () => {
+    const { ctl, adapter } = makeApp({ mocks: { "mock-a": { script: { deltas: ["/plan accept"] } } } });
+    const a = adapter("mock-a");
+    const capabilities = a.getCapabilities.bind(a);
+    a.getCapabilities = async () => ({ ...await capabilities(), plan: true });
+    await ctl.newSession(NOW, { instanceId: "mock-a" });
+    await ctl.draftPlan("Plan the change.");
+    expect(a.received.map((r) => r.plan)).toEqual([true]);
+    expect(ctl.getState().plan?.text).toBe("/plan accept");
   });
 
   test("agent error marks message error and surfaces execution.error", async () => {

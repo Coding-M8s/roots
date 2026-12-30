@@ -807,7 +807,7 @@ export class RootsController {
     return !!id && !!(await this.deps.adapters.get(id).getCapabilities()).plan;
   }
 
-  async draftPlan(prompt: string): Promise<void> {
+  async draftPlan(prompt: string, attachments?: Attachment[]): Promise<void> {
     if (this.state.busy || this.draining) throw new Error("Wait until the current turn ends.");
     const session = this.state.session;
     if (!(await this.supportsPlan())) throw new Error("This agent does not support plan mode.");
@@ -815,7 +815,7 @@ export class RootsController {
     const plan = this.state.plan ?? { task: prompt };
     this.state.plan = plan;
     try {
-      await this.send(prompt, { plan: true });
+      await this.send(prompt, { plan: true, attachments });
     } finally {
       if (this.state.plan === plan && !plan.text) {
         this.state.plan = undefined;
@@ -848,7 +848,7 @@ ${plan.text}`);
   async submit(text: string, opts: SendOptions = {}): Promise<"sent" | "queued"> {
     if (this.state.plan && !opts.plan) {
       if (opts.raw) throw new Error("Accept or stop the plan before running an agent command.");
-      await this.draftPlan(text);
+      await this.draftPlan(text, opts.attachments);
       return "sent";
     }
     if (this.state.busy || this.draining) {
