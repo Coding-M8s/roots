@@ -369,6 +369,23 @@ describe("claude adapter", () => {
     expect((await a.listModels()).map((m) => m.id)).toEqual(["default", "sonnet", "opus", "haiku"]);
   });
 
+  test("short text runs have no tools and leave no saved session", async () => {
+    const cap: Captured = { closed: false };
+    const a = adapter(fakeQuery(async function* ({ options }) {
+      yield init();
+      expect(await options.canUseTool("Bash", { command: "touch marker" }, {})).toMatchObject({ behavior: "deny" });
+      yield { type: "assistant", message: { id: "m", content: [{ type: "text", text: "A short title" }] } };
+      yield ok;
+    }, cap));
+    expect(await a.shortText("haiku", "Write a title.", new AbortController().signal)).toBe("A short title");
+    expect(cap.params!.options).toMatchObject({
+      permissionMode: "plan", tools: [], strictMcpConfig: true, persistSession: false, model: "haiku",
+      extraArgs: { bare: null, restricted: null, "safe-mode": null },
+    });
+    expect(cap.params!.options!.mcpServers).toBeUndefined();
+    expect(cap.params!.options!.resume).toBeUndefined();
+  });
+
   test("toolKind mapping", () => {
     expect(["Read", "Grep", "Glob", "WebFetch", "mcp__x__y", "Task"].map(toolKind)).toEqual(["read", "search", "search", "fetch", "mcp", "other"]);
   });

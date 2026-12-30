@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
 /**
  * Claude Code adapter over @anthropic-ai/claude-agent-sdk (runs the unmodified official `claude` binary).
  *
@@ -539,7 +540,27 @@ export class ClaudeAdapter implements AgentAdapter {
     return mod.query as unknown as ClaudeQueryFn;
   }
 
-  async *execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
+  async shortText(modelId: string, prompt: string, signal: AbortSignal): Promise<string | undefined> {
+    const cwd = await mkdtemp(join(tmpdir(), "roots-short-text-"));
+    const id = randomUUID();
+    try {
+      const session: AgentSession = { rootsSessionId: id, instanceId: this.instanceId, nativeSessionId: "", cwd, modelId };
+      const parts: string[] = [];
+      for await (const event of this.runQuery(session, { turnId: id, prompt }, signal, true)) {
+        if (event.type === "message.completed") parts.push(event.text);
+        if (event.type === "turn.completed") return parts.join("\n").trim() || undefined;
+        if (event.type === "execution.error" || event.type === "execution.cancelled") return undefined;
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
+    return this.runQuery(session, request, signal, false);
+  }
+
+  private async *runQuery(session: AgentSession, request: AgentRequest, signal: AbortSignal, short: boolean): AsyncIterable<AgentEvent> {
     const turnId = request.turnId;
     const wrap = (body: AgentEventBody, meta?: Record<string, unknown>): AgentEvent => ({
       rootsSessionId: session.rootsSessionId,
@@ -642,22 +663,30 @@ export class ClaudeAdapter implements AgentAdapter {
     };
 
     const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
-    const mode = permissionModeFor(access);
+    const mode = short ? { permissionMode: "plan" } : permissionModeFor(access);
     const options: Record<string, any> = {
       cwd: session.cwd,
       ...mode,
-      canUseTool,
-      includePartialMessages: true,
+      canUseTool: short ? async () => ({ behavior: "deny", message: "Short text runs have no tools." }) : canUseTool,
+      includePartialMessages: !short,
       ...(request.effort ? { effort: request.effort } : {}),
       abortController: abort,
       pathToClaudeCodeExecutable: exe,
       env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
       // API-key mode: never load project/user/local settings (permissions.allow, env, apiKeyHelper).
       // Login mode: only the user's own Claude settings.
-      settingSources: loginMode ? ["user"] : [],
+      settingSources: loginMode && !short ? ["user"] : [],
       additionalDirectories: [session.cwd],
       // --bare would skip OAuth/keychain, so login mode must not pass it.
       ...(loginMode ? {} : { extraArgs: { bare: null } }),
+      ...(short ? {
+        extraArgs: { ...(loginMode ? {} : { bare: null }), restricted: null, "safe-mode": null },
+        tools: [],
+        maxTurns: 1,
+        strictMcpConfig: true,
+        persistSession: false,
+        verbatimPrompts: true,
+      } : {}),
     };
     // bypassPermissions may skip canUseTool for questions; a PreToolUse hook is the supported way to still ask.
     if (mode.permissionMode === "bypassPermissions") {
@@ -674,9 +703,9 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
     let servers: Record<string, any> | undefined;
-    if (this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
+    if (!short && this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
     // Roots list wins on a name clash. Stdio servers never inherit Claude credentials through their env.
-    if (session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
+    if (!short && session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
     if (servers) options.mcpServers = servers;
     if (session.modelId && session.modelId !== "default") options.model = session.modelId;
     if (session.nativeSessionId) options.resume = session.nativeSessionId;

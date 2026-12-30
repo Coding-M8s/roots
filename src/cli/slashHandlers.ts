@@ -5,7 +5,7 @@ import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
 import { KEY_BINDINGS_PREF, changeBinding, keyLabel, keyRows, readBindings, type KeyBindings } from "./keyBindings.ts";
 import { toolDisplay, type SavedToolOutput } from "./toolDisplay.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
-import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
+import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, printable, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
 import type { DiffResult } from "../core/git.ts";
 import type { SessionPool } from "../core/pool.ts";
@@ -169,6 +169,27 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       } catch (e) {
         return ctx.say(e instanceof Error ? e.message : String(e), "dim");
       }
+    }
+    case "short-text": {
+      const [id, model, extra] = p.arg.split(/\s+/);
+      if (id === "off" && !model) {
+        ctl.setShortText();
+        return ctx.say("Short text suggestions are off.", "dim");
+      }
+      if (!id) {
+        const choice = ctl.shortTextChoice();
+        return ctx.say(choice
+          ? `Short text uses ${choice.instanceId} with ${choice.modelId}. Use /short-text off to stop.`
+          : "Short text suggestions are off. Use /short-text <agent> <model> to enable them.", "dim");
+      }
+      if (!model || extra) return ctx.say("Use /short-text <agent> <model> or /short-text off.", "dim");
+      const choice = ctl.shortTextOption(id, model);
+      ctx.open({
+        kind: "confirm",
+        message: `Use ${printable(id)} with ${printable(model)} for session titles and Git drafts? This uses the selected plan or credits.`,
+        onYes: () => { ctl.setShortText(choice); ctx.say("Short text suggestions are on.", "dim"); },
+      });
+      return;
     }
     case "exit": case "quit": return ctx.exit();
     case "agents": {
