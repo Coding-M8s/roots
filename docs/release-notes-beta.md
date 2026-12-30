@@ -12,7 +12,7 @@ This works on Linux (x64, arm64) and macOS (Apple Silicon). Windows is not suppo
 
 **Does Roots resell anything?** No. Roots costs nothing. You pay your own providers.
 
-**Does Roots follow the providers' terms?** Roots is built to stay inside the terms of Claude Code, Codex, Grok Build, Antigravity and OpenCode. It runs each provider's own program or its official binding. It never takes your login out of that program. It has no tool that rotates between accounts of one provider, because that can get accounts banned. Login methods that we are not sure about stay off until you turn them on.
+**Does Roots follow the providers' terms?** Roots is built to stay inside the terms of Claude Code, Codex, Grok Build, Antigravity and OpenCode. It runs each provider's own program, its official binding, or the sign-in that the provider offers to other apps. It never copies a login out of a provider's program. It has no tool that rotates between accounts of one provider, because that can get accounts banned. Login methods that we are not sure about stay off until you turn them on.
 
 **Can a provider still act against my account?** Yes. Terms change, and each provider decides how to apply its own terms. We follow them as well as we can, but we cannot promise what a provider will do. You use Roots with your own accounts, at your own risk.
 
