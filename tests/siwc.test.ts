@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   PREF_CLIENT_ID, PREF_HOST_ID, PREF_ISSUED_CLIENT_ID, SIWC, SIWC_SECRETS, SiwcAuth, buildAuthUrl, fileSiwcLock, clientIdMissingDetail,
-  configuredClientId, exchangeCode, generatePkce, openBrowserCommand, redactAuthUrl, refreshGrant, type FetchLike,
+  configuredClientId, exchangeCode, generatePkce, openBrowserCommand, redactAuthUrl, refreshGrant, startLoopback, type FetchLike,
 } from "../src/core/siwc.ts";
 import { openDb } from "../src/storage/db.ts";
 import { makeRepos } from "../src/storage/repositories.ts";
@@ -97,6 +97,17 @@ describe("token endpoint", () => {
     await refreshGrant(m.f, { clientId: "oaiapp_x", refreshToken: "R" });
     expect(Object.fromEntries(m.calls[0]!.body)).toEqual({ grant_type: "refresh_token", client_id: "oaiapp_x", refresh_token: "R", resource: "https://api.openai.com/v1" });
     await expect(refreshGrant(m.f, { clientId: "dynamic_agent_client", refreshToken: "R" })).rejects.toThrow();
+  });
+});
+
+describe("sign-in callback", () => {
+  test("only the request with the right state ends the wait", async () => {
+    const l = startLoopback("S", { port: 0, timeoutMs: 5000 });
+    try {
+      expect((await fetch(`${l.redirectUri}?state=other&code=X`)).status).toBe(400);
+      expect((await fetch(`${l.redirectUri}?state=S&code=CODE`)).status).toBe(200);
+      expect((await l.result).code).toBe("CODE");
+    } finally { l.close(); }
   });
 });
 

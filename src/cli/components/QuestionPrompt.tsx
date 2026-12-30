@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
+import { useShortcuts } from "../keyBindings.ts";
 import type { QuestionRequest } from "../../core/controller.ts";
 import type { QuestionAnswers } from "../../core/types.ts";
 import { theme } from "../theme.ts";
@@ -10,6 +11,7 @@ export function QuestionPrompt({ request, onAnswer, isActive = true }: {
   onAnswer: (answers: QuestionAnswers | null) => void;
   isActive?: boolean;
 }) {
+  const shortcuts = useShortcuts("question");
   const [n, setN] = useState(0);
   const [idx, setIdx] = useState(0);
   const [ticked, setTicked] = useState<string[]>([]);
@@ -30,18 +32,19 @@ export function QuestionPrompt({ request, onAnswer, isActive = true }: {
     setN(n + 1); setIdx(0); setTicked([]); setText(""); setWarn("");
   };
   useInput((input, key) => {
+    const action = shortcuts.action(input, key);
     setWarn("");
-    if (key.escape) onAnswer(null);
-    else if (key.return) commit();
-    else if (key.upArrow) setIdx((i) => (i - 1 + rows) % rows);
-    else if (key.downArrow || key.tab) setIdx((i) => (i + 1) % rows);
+    if (action === "close") onAnswer(null);
+    else if (action === "accept") commit();
+    else if (action === "previous") setIdx((i) => (i - 1 + rows) % rows);
+    else if (action === "next") setIdx((i) => (i + 1) % rows);
     else if (typing) {
-      if (key.backspace || key.delete) setText((t) => [...t].slice(0, -1).join(""));
+      if (action === "backspace") setText((t) => [...t].slice(0, -1).join(""));
       else if (!key.ctrl && !key.meta && input) setText((t) => t + input.replace(/[\r\n]+/g, " "));
-    } else if (input === " " && q.multiSelect) {
+    } else if (action === "toggle" && q.multiSelect) {
       const l = q.options[idx]!.label;
       setTicked((t) => (t.includes(l) ? t.filter((x) => x !== l) : [...t, l]));
-    } else if (/^[1-9]$/.test(input) && Number(input) <= rows) setIdx(Number(input) - 1);
+    } else if (action === "option" && Number(input) <= rows) setIdx(Number(input) - 1);
   }, { isActive });
   usePaste((t) => { if (typing) setText((x) => x + t.replace(/[\r\n]+/g, " ")); }, { isActive });
 

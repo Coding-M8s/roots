@@ -18,6 +18,8 @@ export function notifyMode(value: unknown): NotifyMode {
   return value === "off" || value === "bell" ? value : "on";
 }
 
+type InputStream = Pick<NodeJS.ReadStream, "on" | "off">;
+
 export class TerminalNotifications {
   private readonly tracked: boolean;
   private readonly protocol: "kitty" | "osc9" | undefined;
@@ -26,6 +28,9 @@ export class TerminalNotifications {
   private pending = "";
   private started = false;
   private lastTitle?: string;
+  private paused = false;
+  private stream?: InputStream;
+  private readonly onData = (chunk: string | Buffer) => this.input(chunk);
 
   constructor(private readonly write: (text: string) => void, env: NodeJS.ProcessEnv = process.env) {
     const term = env.TERM ?? "";
@@ -46,14 +51,43 @@ export class TerminalNotifications {
     if (this.tracked) this.write(ESC + "[22;2t" + ESC + "[?1004h");
   }
 
-  close(): void {
-    if (!this.started) return;
-    this.started = false;
+  /** Read focus reports from this stream. */
+  listen(stream: InputStream): void {
+    this.stream = stream;
+    stream.on("data", this.onData);
+  }
+
+  /** Another program gets the terminal. It must not get focus reports, and Roots must not read its keys. */
+  pause(): void {
+    if (!this.started || this.paused) return;
+    this.paused = true;
+    this.stream?.off("data", this.onData);
+    if (this.tracked) this.write(ESC + "[?1004l");
+  }
+
+  resume(): void {
+    if (!this.started || !this.paused) return;
+    this.paused = false;
     this.focused = undefined;
     this.pasting = false;
     this.pending = "";
+    this.stream?.on("data", this.onData);
+    // The other program can change the window title.
+    if (this.tracked) this.write(ESC + "[?1004h" + (this.lastTitle ? ESC + "]2;" + this.lastTitle + ST : ""));
+  }
+
+  close(): void {
+    this.stream?.off("data", this.onData);
+    if (!this.started) return;
+    this.started = false;
+    this.paused = false;
+    this.focused = undefined;
+    this.pasting = false;
+    this.pending = "";
+    // Some terminals cannot restore a saved title. An empty title first gives them their default one.
+    const reset = this.lastTitle ? ESC + "]2;" + ST : "";
     this.lastTitle = undefined;
-    if (this.tracked) this.write(ESC + "[?1004l" + ESC + "[23;2t");
+    if (this.tracked) this.write(ESC + "[?1004l" + reset + ESC + "[23;2t");
   }
 
   input(chunk: string | Buffer): void {
@@ -73,11 +107,12 @@ export class TerminalNotifications {
     const title = `Roots · ${state}${name ? ` · ${name}` : ""}`;
     if (title === this.lastTitle) return;
     this.lastTitle = title;
+    if (this.paused) return;
     this.write(ESC + "]2;" + title + ST);
   }
 
   notice(kind: TurnNotice, mode: NotifyMode): void {
-    if (!this.started || mode === "off" || this.focused === true) return;
+    if (!this.started || this.paused || mode === "off" || this.focused === true) return;
     const message = NOTICE[kind];
     if (mode === "bell" || !this.protocol) this.write("\x07");
     else if (this.protocol === "kitty") this.write(ESC + "]99;;Roots · " + message + ST);

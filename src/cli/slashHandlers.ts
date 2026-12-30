@@ -2,9 +2,11 @@
 import type { ControllerState, RootsController } from "../core/controller.ts";
 import { AUTH_METHODS, defaultAuthMethodId, findAuthMethod } from "../core/compliance.ts";
 import { SLASH_COMMANDS, parseSlash } from "./slash.ts";
+import { KEY_BINDINGS_PREF, changeBinding, keyLabel, keyRows, readBindings, type KeyBindings } from "./keyBindings.ts";
+import { toolDisplay, type SavedToolOutput } from "./toolDisplay.ts";
 import { notifyMode } from "./terminalNotifications.ts";
 import { THEME_NAMES, noColor, parseTheme, setTheme, themeName } from "./theme.ts";
-import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, relTime, table } from "./format.ts";
+import { accountText, agentBilling, agentName, agentStatus, billingLabel, cwdName, findAgent, printable, relTime, table } from "./format.ts";
 import type { Tone } from "./transcript.ts";
 import type { DiffResult } from "../core/git.ts";
 import type { SessionPool } from "../core/pool.ts";
@@ -23,6 +25,7 @@ export type Overlay =
   | { kind: "login" }
   | { kind: "resume" }
   | { kind: "auth"; instanceId: string }
+  | { kind: "tool-output"; outputs: SavedToolOutput[] }
   | { kind: "diff"; title: string; diff: DiffResult }
   | { kind: "pick"; title: string; subtitle?: string; items: PickerItem[]; onPick: (id: string) => unknown }
   | { kind: "confirm"; message: string; onYes: () => void | Promise<void> };
@@ -34,6 +37,7 @@ export interface SlashCtx {
   /** Put text in the composer, after anything already typed. */
   compose: (text: string) => void;
   addAttachment: (a: Attachment) => void;
+  removePaste?: () => void;
   /** Print the session again after its history changed. */
   redraw: () => void;
   runProjectCommand: (name: string, command: string, cwd: string) => void;
@@ -46,17 +50,22 @@ export interface SlashCtx {
   exit: () => void;
 }
 
-export const HELP_TEXT = [
-  "Commands",
-  ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
-  "",
-  "Keys",
-  "  Enter send · Shift+Enter, Ctrl+J or trailing \\ for a newline",
-  "  While the agent works: Enter queues your message, Ctrl+T sends it at once, Esc stops the turn",
-  "  @name completes a file · Ctrl+S stores a draft and brings it back · Ctrl+V attaches a copied image",
-  "  Up/Down history · Ctrl+C clear input, twice to exit",
-  "  //name sends the agent's own command /name",
-].join("\n");
+export function helpText(bindings: KeyBindings = {}): string {
+  return [
+    "Commands",
+    ...SLASH_COMMANDS.map((c) => `  /${(c.name + (c.args ? " " + c.args : "")).padEnd(20)} ${c.description}`),
+    "",
+    "Prompt keys",
+    ...keyRows(bindings),
+    "  Use /keys for every shortcut and to change prompt keys.",
+    "  Type a trailing backslash for a newline or @name to complete a file.",
+    "  Pastes of 32 KB or more attach as text. /paste remove detaches the last paste.",
+    "  //name sends the agent's own command /name.",
+    `  In /diff, ${keyLabel("diff", "search")} searches, ${keyLabel("diff", "previous-match")} and ${keyLabel("diff", "next-match")} move between matches, and ${keyLabel("diff", "whitespace")} toggles whitespace changes.`,
+  ].join("\n");
+}
+
+export const HELP_TEXT = helpText();
 
 export function agentsText(state: ControllerState): string {
   return table(
@@ -140,7 +149,49 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
   const state = ctl.getState();
   const sess = state.session;
   switch (p.name) {
-    case "help": case "?": return ctx.say(HELP_TEXT, "dim");
+    case "help": case "?": return ctx.say(helpText(readBindings(ctl.config.preferences.get(KEY_BINDINGS_PREF))), "dim");
+    case "keys": {
+      const prefs = ctl.config.preferences;
+      const bindings = readBindings(prefs.get(KEY_BINDINGS_PREF));
+      if (!p.arg) {
+        return ctx.say([
+          ...keyRows(bindings, true),
+          "",
+          "Use /keys <shortcut> <Ctrl+letter or Alt+letter>. Use default to reset.",
+          "Only shortcuts with a name in parentheses can change.",
+        ].join("\n"), "dim");
+      }
+      const [action, key, extra] = p.arg.toLowerCase().split(/\s+/);
+      if (!action || !key || extra) return ctx.say("Use /keys <shortcut> <key>.", "dim");
+      try {
+        const next = changeBinding(bindings, action, key);
+        prefs.set(KEY_BINDINGS_PREF, next);
+        return ctx.say(`${action} uses ${keyLabel("composer", action, next)}.`, "dim");
+      } catch (e) {
+        return ctx.say(e instanceof Error ? e.message : String(e), "dim");
+      }
+    }
+    case "short-text": {
+      const [id, model, extra] = p.arg.split(/\s+/);
+      if (id === "off" && !model) {
+        ctl.setShortText();
+        return ctx.say("Short text suggestions are off.", "dim");
+      }
+      if (!id) {
+        const choice = ctl.shortTextChoice();
+        return ctx.say(choice
+          ? `Short text uses ${choice.instanceId} with ${choice.modelId}. Use /short-text off to stop.`
+          : "Short text suggestions are off. Use /short-text <agent> <model> to enable them.", "dim");
+      }
+      if (!model || extra) return ctx.say("Use /short-text <agent> <model> or /short-text off.", "dim");
+      const choice = ctl.shortTextOption(id, model);
+      ctx.open({
+        kind: "confirm",
+        message: `Use ${printable(id)} with ${printable(model)} for session titles and Git drafts? This uses the selected plan or credits.`,
+        onYes: () => { ctl.setShortText(choice); ctx.say("Short text suggestions are on.", "dim"); },
+      });
+      return;
+    }
     case "exit": case "quit": return ctx.exit();
     case "agents": {
       // Results younger than 30 s are reused. Older ones show as they are and refresh behind. Only an agent we know nothing about is waited for.
@@ -199,6 +250,14 @@ export async function runSlash(ctx: SlashCtx, line: string): Promise<void> {
       return;
     }
     case "sessions": openPicker(ctx, p.arg ? { search: p.arg } : {}); return;
+    case "tools": {
+      const mode = p.arg.toLowerCase();
+      const prefs = ctl.config.preferences;
+      if (!mode) return ctx.say(`Tool display: ${toolDisplay(prefs.get("toolDisplay"))}.`, "dim");
+      if (mode !== "all" && mode !== "failed" && mode !== "none") return ctx.say("Use /tools all, failed or none.", "dim");
+      prefs.set("toolDisplay", mode);
+      return ctx.say(`Tool display: ${mode}.`, "dim");
+    }
     case "status": {
       if (!sess) return ctx.say("No session.", "error");
       const a = findAgent(state, sess.activeInstanceId);

@@ -1,5 +1,6 @@
 import type { ControllerNotification, RootsController, SendOptions } from "./controller.ts";
 import type { NewSession, SessionRow } from "../storage/repositories.ts";
+import type { AccessLevel } from "./types.ts";
 
 export type Activity = "working" | "waiting" | "idle";
 export interface PoolNotice { sessionId: string; title: string; kind: "finished" | "failed" | "waiting"; text: string }
@@ -115,11 +116,11 @@ export class SessionPool {
     this.changed();
   }
   /** Start a prompt in another session without leaving the current one. Returns at once. */
-  async startInBackground(row: SessionRow, prompt: string, opts: SendOptions = {}): Promise<RootsController> {
+  async startInBackground(row: SessionRow, prompt: string, opts: SendOptions = {}, open: { access?: AccessLevel } = {}): Promise<RootsController> {
     this.prune();
     const held = this.controllerFor(row.id);
     const ctl = held ?? this.cur.sibling();
-    if (!held) { await ctl.resumeSession(row.id); this.keep(ctl); }
+    if (!held) { await ctl.resumeSession(row.id, open); this.keep(ctl); }
     void ctl.submit(prompt, opts).catch((e) => this.say(ctl, "failed", `failed: ${e instanceof Error ? e.message : e}`)).finally(() => this.changed());
     this.changed();
     return ctl;

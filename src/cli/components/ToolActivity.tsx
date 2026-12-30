@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import type { ToolCallState } from "../../core/controller.ts";
 import { theme } from "../theme.ts";
 import { useSpinner } from "../hooks.ts";
+import { showTool, type ToolDisplay } from "../toolDisplay.ts";
 
 export function ToolLine({ tool }: { tool: ToolCallState }) {
   const running = tool.status === "running" || tool.status === "pending";
@@ -18,8 +19,8 @@ export function ToolLine({ tool }: { tool: ToolCallState }) {
 }
 
 /** Running tools plus the last few finished ones from the live turn. */
-export function ToolActivity({ tools }: { tools: Record<string, ToolCallState> }) {
-  const all = Object.values(tools);
+export function ToolActivity({ tools, mode }: { tools: Record<string, ToolCallState>; mode: ToolDisplay }) {
+  const all = Object.values(tools).filter((tool) => showTool(mode, tool.status === "failed"));
   const running = all.filter((t) => t.status === "running" || t.status === "pending");
   const done = all.filter((t) => t.status === "completed" || t.status === "failed").slice(-3);
   const hidden = all.length - running.length - done.length;

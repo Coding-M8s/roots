@@ -9,6 +9,8 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "help", description: "Show commands and keys" },
+  { name: "short-text", args: "[agent model|off]", description: "Choose an agent for titles and Git drafts" },
+  { name: "keys", args: "[shortcut key]", description: "See keys or change a prompt shortcut" },
   { name: "agent", args: "[id]", description: "Switch agent (picker if no id)" },
   { name: "agents", description: "List agents, auth and billing status" },
   { name: "login", description: "Sign in to an agent, and see who each agent is signed in as" },
@@ -62,6 +64,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: "usage", args: "[7d] [agent|project|day]", description: "Tokens and cost" },
   { name: "limits", description: "Plan limits the agents reported" },
   { name: "mcp", description: "MCP servers shared with every agent" },
+  { name: "tools", args: "[all|failed|none]", description: "Choose which tool calls to show" },
   { name: "status", description: "Session, agent, model, billing and auth" },
   { name: "auth", args: "[agent]", description: "Auth methods, compliance and billing mode" },
   { name: "theme", args: "[dark|light|none]", description: "Colors: dark, light, or none (also set by NO_COLOR)" },

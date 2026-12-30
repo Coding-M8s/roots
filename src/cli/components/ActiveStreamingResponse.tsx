@@ -5,6 +5,7 @@ import { theme } from "../theme.ts";
 import { useSpinner } from "../hooks.ts";
 import { lightMarkdown } from "../markdown.ts";
 import { ToolActivity } from "./ToolActivity.tsx";
+import { showTool, type ToolDisplay } from "../toolDisplay.ts";
 
 /** Tail of text that fits `maxRows` terminal rows at `width` columns. */
 export function tailRows(text: string, width: number, maxRows: number): { text: string; cut: boolean } {
@@ -22,10 +23,10 @@ export function tailRows(text: string, width: number, maxRows: number): { text: 
 }
 
 /** Only the live turn. Finalized output moves into <Static> via the transcript store. */
-export function ActiveStreamingResponse({ turn, reasoning }: { turn: ActiveTurn; reasoning?: string }) {
+export function ActiveStreamingResponse({ turn, reasoning, tools = "all" }: { turn: ActiveTurn; reasoning?: string; tools?: ToolDisplay }) {
   const { columns, rows } = useWindowSize();
   const spin = useSpinner(true);
-  const hasTools = Object.keys(turn.tools).length > 0;
+  const hasTools = Object.values(turn.tools).some((tool) => showTool(tools, tool.status === "failed"));
   const budget = Math.max(4, rows - 12);
   const t = tailRows(lightMarkdown(turn.text).trimEnd(), Math.max(10, columns - 2), budget);
   return (
@@ -39,7 +40,7 @@ export function ActiveStreamingResponse({ turn, reasoning }: { turn: ActiveTurn;
           </Box>
         </Box>
       ) : null}
-      {hasTools && <ToolActivity tools={turn.tools} />}
+      {hasTools && <ToolActivity tools={turn.tools} mode={tools} />}
       {!t.text.trim() && !hasTools && !turn.permission && (
         <Text dimColor>{spin} {reasoning ?? "Thinking…"}</Text>
       )}

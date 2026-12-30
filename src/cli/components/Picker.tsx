@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
+import { useShortcuts } from "../keyBindings.ts";
 import { theme } from "../theme.ts";
 
 export interface PickerItem {
@@ -52,6 +53,7 @@ const MAX_VISIBLE = 10;
 
 /** Generic keyboard list. Disabled rows are shown dimmed and skipped by navigation. */
 export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActive = true, describe, filter, fallback }: PickerProps) {
+  const shortcuts = useShortcuts("picker");
   const [q, setQ] = useState("");
   const view = (t: string) => { const r = filterItems(all, t); return r.length || !fallback ? r : filterItems(fallback, t); };
   const items = filter ? view(q) : all;
@@ -69,11 +71,12 @@ export function Picker({ title, subtitle, items: all, onSelect, onCancel, isActi
     setIdx(n);
   };
   useInput((input, key) => {
-    if (key.upArrow || (key.ctrl && input === "p")) move(-1);
-    else if (key.downArrow || (key.ctrl && input === "n") || key.tab) move(1);
-    else if (key.return) { const it = items[idx]; if (it && !it.disabled) onSelect(it); }
-    else if (key.escape || (key.ctrl && input === "c")) onCancel();
-    else if (filter && (key.backspace || key.delete)) edit(q.slice(0, -1));
+    const action = shortcuts.action(input, key);
+    if (action === "previous") move(-1);
+    else if (action === "next") move(1);
+    else if (action === "accept") { const it = items[idx]; if (it && !it.disabled) onSelect(it); }
+    else if (action === "close") onCancel();
+    else if (filter && action === "backspace") edit(q.slice(0, -1));
     else if (filter && input && !key.ctrl && !key.meta) edit(q + input);
   }, { isActive });
 

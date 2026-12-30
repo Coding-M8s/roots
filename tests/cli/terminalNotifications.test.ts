@@ -11,7 +11,7 @@ test("only cleaned session titles and fixed notices reach the terminal", () => {
   expect(writes[0]).toBe("\x1b[22;2t\x1b[?1004h");
   expect(writes[1]).toMatch(/^\x1b\]2;Roots · Waiting · Session[^\x00-\x1f\x7f-\x9f\u202e]*\x1b\\$/u);
   expect(writes[2]).toBe("\x1b]9;Roots · Agent needs an answer\x1b\\");
-  expect(writes[3]).toBe("\x1b[?1004l\x1b[23;2t");
+  expect(writes[3]).toBe("\x1b[?1004l\x1b]2;\x1b\\\x1b[23;2t");
 });
 
 test("focus reporting ignores bracketed paste and handles split reports", () => {

@@ -5,6 +5,7 @@ import pkg from "../../package.json";
 import { App } from "./App.tsx";
 import { flagBool, flagStr, parseArgs } from "./args.ts";
 import { HELP, cmdAgents, cmdAuth, cmdLogin, cmdModels, cmdRun, cmdSessions } from "./commands.ts";
+import { cmdSetup } from "./setup.ts";
 import { printStartupImage } from "./branding.ts";
 import { setTheme } from "./theme.ts";
 import { TerminalNotifications } from "./terminalNotifications.ts";
@@ -38,9 +39,7 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
   void rt.controller.startAgents(); // cached rows now, detection in the background
   let exiting = false;
   const terminal = new TerminalNotifications((text) => process.stdout.write(text));
-  const terminalInput = (chunk: string | Buffer) => terminal.input(chunk);
   const restoreTerminal = () => {
-    process.stdin.off("data", terminalInput);
     terminal.close();
     process.stdout.write(RESTORE);
   };
@@ -60,7 +59,7 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
     />,
     { exitOnCtrlC: false, kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] } },
   );
-  process.stdin.on("data", terminalInput);
+  terminal.listen(process.stdin);
   let signals = 0;
   /** Terminal is always restored, even if controller disposal hangs (bounded). */
   const teardown = async (code: number, graceful: boolean) => {
@@ -105,6 +104,7 @@ export async function main(argv: string[]): Promise<number> {
     case "sessions": return cmdSessions(a);
     case "run": return cmdRun(a);
     case "auth": return cmdAuth(a);
+    case "setup": return cmdSetup(a);
     case "login": return cmdLogin(a);
     case "usage": return cmdUsage(a);
     case "mcp": return cmdMcp(a);

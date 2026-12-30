@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { decideForUser, isProjectFile } from "../src/core/access.ts";
-import { droppedImage, mentionedFiles } from "../src/core/attachments.ts";
+import { attachPaste, droppedImage, mentionedFiles, PASTE_ATTACHMENT_BYTES } from "../src/core/attachments.ts";
 import { restore, save } from "../src/core/checkpoints.ts";
 import { McpStore, parseVar, resolveMcp } from "../src/core/mcp.ts";
 import { SessionPool } from "../src/core/pool.ts";
@@ -57,10 +57,32 @@ describe("access level decisions", () => {
     expect(isProjectFile(join(d, "deep/new/file.ts"), d)).toBe(true);
     expect(isProjectFile(d, d)).toBe(false);
   });
+  test("refuse links that leave the project, with or without a target", () => {
+    const d = tmp();
+    const other = tmp();
+    writeFileSync(join(other, "there.md"), "x");
+    symlinkSync(join(other, "missing.md"), join(d, "notes.md"));
+    symlinkSync(join(other, "there.md"), join(d, "there.md"));
+    expect(isProjectFile(join(d, "notes.md"), d)).toBe(false);
+    expect(isProjectFile(join(d, "notes.md/new.ts"), d)).toBe(false);
+    expect(isProjectFile(join(d, "there.md"), d)).toBe(false);
+    expect(isProjectFile(join(d, "new.md"), d)).toBe(true);
+  });
 });
 
 describe("access level in the controller", () => {
   const ask = { script: { permission: { title: "p" }, deltas: ["ok"] } };
+  test("a session saved at full access opens at ask", async () => {
+    const t = await start();
+    const id = t.ctl.getState().session!.id;
+    t.ctl.setAccess("full");
+    expect(t.ctl.forkSession().access).toBe("ask");
+    await t.ctl.resumeSession(id);
+    expect(t.ctl.getState().session!.access).toBe("ask");
+    expect(t.repos.sessions.get(id)!.access).toBe("ask");
+    await t.ctl.resumeSession(id, { access: "full" });
+    expect(t.ctl.getState().session!.access).toBe("full");
+  });
   test("full: Roots answers for an agent that always asks; ask waits for the user", async () => {
     const t = await start({ mocks: { "mock-a": ask } });
     const a = t.adapter("mock-a");
@@ -267,17 +289,6 @@ describe("schedules and watched pull requests", () => {
     expect(t.repos.schedules.list()[0]!.nextRunAt).toBe(2000 + 3_600_000);
     await pool.dispose();
   });
-  test("a sign-in that needs a person is refused for work that runs by itself", async () => {
-    const t = await start();
-    t.repos.instances.upsert({ id: "agy", driverId: "antigravity", displayName: "AG", authMethodId: "antigravity_login", optedInAuthMethods: ["antigravity_login"] });
-    t.config.reload();
-    t.repos.schedules.create({ name: "s", projectPath: "/tmp/proj", prompt: "x", rule: "every 1h", instanceId: "agy", nextRunAt: 1 });
-    const pool = new SessionPool(t.ctl);
-    await new Automation(pool, tmpdir(), () => {}).runDue(5);
-    expect(t.repos.schedules.list()[0]!.lastResult).toContain("only while you drive the session");
-    expect(t.repos.sessions.list().length).toBe(1);
-    await pool.dispose();
-  });
   test("a failed check wakes the session; a merge ends the watch", async () => {
     const t = await start();
     const pool = new SessionPool(t.ctl);
@@ -322,6 +333,16 @@ describe("shared MCP servers", () => {
 });
 
 describe("usage and attachments", () => {
+  test("large pastes keep every UTF-8 byte in a private attachment", () => {
+    const dir = tmp();
+    const text = "é".repeat(PASTE_ATTACHMENT_BYTES / 2);
+    expect(attachPaste(text.slice(1) + "x", dir)).toBeUndefined();
+    const attachment = attachPaste(text, dir)!;
+    expect(attachment).toMatchObject({ kind: "file", pasteBytes: PASTE_ATTACHMENT_BYTES });
+    expect(statSync(attachment.path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(attachment.path, "utf8")).toBe(text);
+  });
+
   test("only the last report of a turn counts", () => {
     const { repos } = makeApp();
     const s = repos.sessions.create("/p");

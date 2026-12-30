@@ -1,12 +1,15 @@
 import React from "react";
 import { Box, Text, useInput } from "ink";
+import { useShortcuts } from "../keyBindings.ts";
 import { theme } from "../theme.ts";
 
 /** Explicit yes/no. Anything but "y" declines. */
 export function ConfirmPrompt({ message, onAnswer, isActive = true }: { message: string; onAnswer: (yes: boolean) => void; isActive?: boolean }) {
+  const shortcuts = useShortcuts("confirm");
   useInput((input, key) => {
-    if (input === "y" || input === "Y") onAnswer(true);
-    else if (key.escape || input === "n" || input === "N" || key.return || (key.ctrl && input === "c")) onAnswer(false);
+    const action = shortcuts.action(input, key);
+    if (action === "accept") onAnswer(true);
+    else if (action === "close") onAnswer(false);
   }, { isActive });
   return (
     <Box flexDirection="column" marginTop={1}>
