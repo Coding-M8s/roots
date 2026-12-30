@@ -135,7 +135,9 @@ export async function runSetup(rt: Pick<Runtime, "controller" | "secrets">, io: 
   ];
   if (isReady(view)) io.print(`${name} is already ready. To change nothing, press Enter.`);
   io.print(`\nHow do you want to pay for ${name}?\n${choices.map((c, i) => `  ${i + 1}. ${c.label}`).join("\n")}`);
-  const method = choices[Number((await io.ask(`Type ${choices.map((_, i) => i + 1).join(" or ")}: `))?.trim()) - 1]?.method;
+  const answer = (await io.ask(`Type ${choices.map((_, i) => i + 1).join(" or ")}: `))?.trim();
+  if (answer === "" && isReady(view)) { io.print(`${name} is ready. Type \`roots\` in your project.`); return EXIT.ok; }
+  const method = choices[Number(answer) - 1]?.method;
   if (!method) { io.print("Nothing changed."); return EXIT.error; }
 
   if (method.mode === "api_key") {
