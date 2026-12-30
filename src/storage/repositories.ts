@@ -75,7 +75,7 @@ export class SessionRepo {
   create(projectPath: string, title = "New session", instanceId?: string, modelId?: string, extra: NewSession = {}): SessionRow {
     const t = now();
     const row: SessionRow = {
-      id: uid(), projectPath, title, createdAt: t, updatedAt: t,
+      id: uid(), projectPath, title: redactSecrets(title), createdAt: t, updatedAt: t,
       activeInstanceId: instanceId ?? null, activeModelId: modelId ?? null, status: "active",
       homePath: extra.homePath ?? null, branch: extra.branch ?? null, baseRef: extra.baseRef ?? null,
       access: extra.access ?? "ask", kind: extra.kind ?? "main", parentId: extra.parentId ?? null,
@@ -120,7 +120,7 @@ export class SessionRepo {
       .orderBy(desc(s.rootsSessions.updatedAt)).all();
   }
   rename(id: string, title: string) {
-    this.db.update(s.rootsSessions).set({ title, updatedAt: now() }).where(eq(s.rootsSessions.id, id)).run();
+    this.db.update(s.rootsSessions).set({ title: redactSecrets(title), updatedAt: now() }).where(eq(s.rootsSessions.id, id)).run();
   }
   delete(id: string) {
     this.db.delete(s.rootsSessions).where(eq(s.rootsSessions.id, id)).run();
@@ -327,7 +327,7 @@ export class ScheduleRepo {
   create(r: Pick<ScheduleRow, "name" | "projectPath" | "prompt" | "rule"> & Partial<ScheduleRow>): ScheduleRow {
     const row: ScheduleRow = {
       instanceId: null, modelId: null, access: "ask", useWorktree: 0, enabled: 1, nextRunAt: null, lastRunAt: null,
-      lastSessionId: null, lastResult: null, ...r, prompt: redactSecrets(r.prompt), id: uid(), createdAt: now(),
+      lastSessionId: null, lastResult: null, ...r, name: redactSecrets(r.name), prompt: redactSecrets(r.prompt), id: uid(), createdAt: now(),
     };
     this.db.insert(s.schedules).values(row).run();
     return row;

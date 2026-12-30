@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Box, Text, useInput } from "ink";
+import { useShortcuts } from "../keyBindings.ts";
 import { theme } from "../theme.ts";
 import type { PermissionRequest } from "../../core/controller.ts";
 import type { PermissionOption } from "../../core/types.ts";
@@ -17,15 +18,17 @@ export function PermissionPrompt({ request, onRespond, onCancel, isActive = true
   onCancel: () => void;
   isActive?: boolean;
 }) {
+  const shortcuts = useShortcuts("permission");
   const opts = request.options;
   const safe = opts.findIndex((o) => o.decision === "deny" || o.decision === "cancel");
   const [idx, setIdx] = useState(Math.max(0, safe));
   useInput((input, key) => {
-    if (key.upArrow || input === "k") setIdx((i) => (i - 1 + opts.length) % opts.length);
-    else if (key.downArrow || input === "j" || key.tab) setIdx((i) => (i + 1) % opts.length);
-    else if (/^[1-9]$/.test(input) && Number(input) <= opts.length) setIdx(Number(input) - 1);
-    else if (key.return) { const o = opts[idx]; if (o) onRespond(o.id); }
-    else if (key.escape) {
+    const action = shortcuts.action(input, key);
+    if (action === "previous") setIdx((i) => (i - 1 + opts.length) % opts.length);
+    else if (action === "next") setIdx((i) => (i + 1) % opts.length);
+    else if (action === "option" && Number(input) <= opts.length) setIdx(Number(input) - 1);
+    else if (action === "accept") { const o = opts[idx]; if (o) onRespond(o.id); }
+    else if (action === "close") {
       const o: PermissionOption | undefined = opts.find((x) => x.decision === "deny") ?? opts.find((x) => x.decision === "cancel");
       if (o) onRespond(o.id); else onCancel();
     }

@@ -7,6 +7,9 @@ import { makeRepos } from "../../src/storage/repositories.ts";
 import { parseArgs } from "../../src/cli/args.ts";
 import { pickOption } from "../../src/cli/commands.ts";
 import { createRuntime } from "../../src/cli/runtime.ts";
+import { selectPlanLogin } from "../../src/cli/setup.ts";
+import { ConfigService } from "../../src/config/config.ts";
+import { findAuthMethod } from "../../src/core/compliance.ts";
 
 const MAIN = join(import.meta.dir, "..", "..", "src", "cli", "main.tsx");
 let dataDir = "";
@@ -201,6 +204,32 @@ describe("non-interactive CLI", () => {
     const cl = await roots(["auth", "optin", "claude", "claude_code_login", "--i-understand"]);
     expect(cl.code).toBe(0);
     expect(cl.stdout).toContain("Anthropic");
+  });
+
+  test("setup without a terminal changes nothing", async () => {
+    const before = (await roots(["auth", "status"])).stdout;
+    const p = spawn(["setup", "claude"], {}, "pipe");
+    p.stdin!.write("2\nyes\nyes\n");
+    p.stdin!.end();
+    expect(await p.exited).toBe(1);
+    expect(await new Response(p.stderr).text()).toContain("in a terminal");
+    expect((await roots(["auth", "status"])).stdout).toBe(before);
+  });
+
+  test("setup: anything but yes at the risk question records no opt-in and selects no method", async () => {
+    const db = openDb(join(dataDir, "roots.db"));
+    const repos = makeRepos(db);
+    const config = new ConfigService(repos.instances, repos.prefs);
+    const method = findAuthMethod("claude", "claude_code_login")!;
+    for (const answer of ["", "y", "YES", "no", undefined]) {
+      let asked = 0;
+      const io = { ask: async () => (asked++, answer), askHidden: async () => "", print: () => {} };
+      expect(await selectPlanLogin(config, "claude", method, io)).toBe(false);
+      expect(asked).toBe(1);
+      expect(config.getInstance("claude")!.authMethodId).toBe("anthropic_api_key");
+      expect(config.getInstance("claude")!.optedInAuthMethods ?? []).toEqual([]);
+    }
+    db.sqlite.close();
   });
 
   test("agents set: claudeConfigDir and trustProjectMcp", async () => {

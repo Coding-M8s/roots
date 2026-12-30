@@ -1,6 +1,8 @@
 import React, { useEffect, useReducer, useRef } from "react";
 import { Box, Text, useInput, usePaste } from "ink";
 import { theme } from "../theme.ts";
+import { useShortcuts } from "../keyBindings.ts";
+import { printable } from "../format.ts";
 import { filterCommands } from "../slash.ts";
 import { SlashCommandMenu } from "./SlashCommandMenu.tsx";
 
@@ -19,10 +21,16 @@ export interface ComposerProps {
   onSteer?: (text: string) => void;
   /** Ctrl+S: store the draft, or (with nothing typed) get the last stored one back. */
   onStash?: (text: string) => string | undefined;
+  /** Ctrl+O opens recent tool output. */
+  onToolOutput?: () => void;
+  /** Ctrl+X opens the prompt in an external editor. */
+  onEditPrompt?: (text: string) => Promise<string | undefined>;
   /** Ctrl+V / Alt+V: attach an image from the clipboard. */
   onPasteImage?: () => void;
   /** Pasted text; return true when it was handled (e.g. a dropped image). */
   onPasteText?: (text: string) => boolean;
+  canSendEmpty?: boolean;
+  onInlinePaste?: () => string | undefined;
   /** Project files for completing "@part". */
   findFiles?: (part: string) => string[];
   /** Text to put in the composer. A new `id` applies it; text already typed is kept in front. */
@@ -33,10 +41,12 @@ const MAX_LINES = 10;
 
 interface Buf { v: string; c: number; menu: number; hist: number; draft: string; menuOff: boolean; armed: boolean }
 
-export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onPasteImage, onPasteText, findFiles, insert: ins }: ComposerProps) {
+export function PromptComposer({ busy, active = true, history = [], onSubmit, onInterrupt, onExit, onSteer, onStash, onToolOutput, onEditPrompt, onPasteImage, onPasteText, canSendEmpty, onInlinePaste, findFiles, insert: ins }: ComposerProps) {
+  const shortcuts = useShortcuts("composer");
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const b = useRef<Buf>({ v: "", c: 0, menu: 0, hist: -1, draft: "", menuOff: false, armed: false }).current;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const editing = useRef(false);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const set = (v: string, c = v.length) => { b.v = v; b.c = Math.max(0, Math.min(c, v.length)); b.menu = 0; b.menuOff = false; b.armed = false; bump(); };
@@ -60,7 +70,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
 
   const submit = (text: string) => {
     const t = text.trim();
-    if (!t) return;
+    if (!t && !canSendEmpty) return;
     b.hist = -1; b.draft = "";
     set("");
     onSubmit(t);
@@ -74,8 +84,17 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
   };
 
   useInput((input, key) => {
+    if (editing.current) return;
+    const action = shortcuts.action(input, key);
+    if (action === "edit-prompt" && onEditPrompt) {
+      editing.current = true;
+      void onEditPrompt(b.v).then((saved) => {
+        if (saved !== undefined) set(saved);
+      }).finally(() => { editing.current = false; });
+      return;
+    }
     // --- exit / interrupt -------------------------------------------------
-    if (key.ctrl && input === "c") {
+    if (action === "cancel-or-exit") {
       if (b.v) { set(""); return; }
       if (busy) { onInterrupt(); return; }
       if (b.armed) { onExit(); return; }
@@ -84,19 +103,25 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       timer.current = setTimeout(() => { b.armed = false; bump(); }, 2000);
       return;
     }
-    if (key.ctrl && input === "d") { if (!b.v) onExit(); return; }
-    if (key.ctrl && input === "t") { const t = b.v.trim(); if (t && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
-    if (key.ctrl && input === "s") { if (onStash) { const back = onStash(b.v); set(back ?? ""); } return; }
-    if ((key.ctrl || key.meta) && input === "v") { onPasteImage?.(); return; }
-    if (key.escape) {
+    if (action === "exit") { if (!b.v) onExit(); return; }
+    if (action === "steer") { const t = b.v.trim(); if ((t || canSendEmpty) && onSteer) { b.hist = -1; b.draft = ""; set(""); onSteer(t); } return; }
+    if (action === "tool-output") { onToolOutput?.(); return; }
+    if (action === "store-draft") { if (onStash) { const back = onStash(b.v); set(back ?? ""); } return; }
+    if (action === "insert-paste" && onInlinePaste) {
+      const text = onInlinePaste();
+      if (text !== undefined) insert(text);
+      return;
+    }
+    if (action === "paste-image" || action === "insert-paste") { onPasteImage?.(); return; }
+    if (action === "interrupt") {
       if (busy) onInterrupt();
       else if (menuOpen() || files().length) { b.menuOff = true; bump(); }
       return;
     }
 
     // --- newline / submit ---------------------------------------------------
-    if ((key.ctrl && input === "j") || input === "\n" || (key.return && (key.shift || key.meta))) { insert("\n"); return; }
-    if (key.return) {
+    if (action === "newline") { insert("\n"); return; }
+    if (action === "send") {
       if (menuOpen()) {
         const list = filterCommands(b.v);
         const cmd = list[Math.min(b.menu, list.length - 1)]!;
@@ -113,7 +138,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
     }
 
     // --- menu / history / cursor -------------------------------------------
-    if (key.tab) {
+    if (action === "complete") {
       if (menuOpen()) {
         const list = filterCommands(b.v);
         const cmd = list[Math.min(b.menu, list.length - 1)]!;
@@ -121,7 +146,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       } else { const fl = files(); if (fl.length) pickFile(fl[Math.min(b.menu, fl.length - 1)]!); }
       return;
     }
-    if (key.upArrow) {
+    if (action === "previous") {
       const n = menuOpen() ? filterCommands(b.v).length : files().length;
       if (n) { b.menu = (b.menu - 1 + n) % n; bump(); return; }
       const { row, col, rows } = lineInfo();
@@ -137,7 +162,7 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       b.v = v; b.c = v.length; b.menuOff = true; bump();
       return;
     }
-    if (key.downArrow) {
+    if (action === "next") {
       const n = menuOpen() ? filterCommands(b.v).length : files().length;
       if (n) { b.menu = (b.menu + 1) % n; bump(); return; }
       const { row, col, rows } = lineInfo();
@@ -151,28 +176,28 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
       b.v = v; b.c = v.length; b.menuOff = true; bump();
       return;
     }
-    if (key.leftArrow) { b.c = Math.max(0, b.c - 1); bump(); return; }
-    if (key.rightArrow) { b.c = Math.min(b.v.length, b.c + 1); bump(); return; }
-    if (key.home || (key.ctrl && input === "a")) { b.c = b.v.lastIndexOf("\n", b.c - 1) + 1; bump(); return; }
-    if (key.end || (key.ctrl && input === "e")) {
+    if (action === "left") { b.c = Math.max(0, b.c - 1); bump(); return; }
+    if (action === "right") { b.c = Math.min(b.v.length, b.c + 1); bump(); return; }
+    if (action === "home") { b.c = b.v.lastIndexOf("\n", b.c - 1) + 1; bump(); return; }
+    if (action === "end") {
       const nl = b.v.indexOf("\n", b.c);
       b.c = nl === -1 ? b.v.length : nl; bump(); return;
     }
-    if (key.ctrl && input === "u") { const s = b.v.lastIndexOf("\n", b.c - 1) + 1; set(b.v.slice(0, s) + b.v.slice(b.c), s); return; }
-    if (key.ctrl && input === "k") { const nl = b.v.indexOf("\n", b.c); set(b.v.slice(0, b.c) + (nl === -1 ? "" : b.v.slice(nl)), b.c); return; }
-    if (key.ctrl && input === "w") {
+    if (action === "delete-start") { const s = b.v.lastIndexOf("\n", b.c - 1) + 1; set(b.v.slice(0, s) + b.v.slice(b.c), s); return; }
+    if (action === "delete-end") { const nl = b.v.indexOf("\n", b.c); set(b.v.slice(0, b.c) + (nl === -1 ? "" : b.v.slice(nl)), b.c); return; }
+    if (action === "delete-word") {
       const m = /\S*\s*$/.exec(b.v.slice(0, b.c));
       const s = m ? b.c - m[0].length : b.c;
       set(b.v.slice(0, s) + b.v.slice(b.c), s); return;
     }
     // Terminals commonly send DEL (0x7f) for Backspace, which Ink reports as key.delete.
-    if (key.backspace || key.delete) { if (b.c > 0) set(b.v.slice(0, b.c - 1) + b.v.slice(b.c), b.c - 1); return; }
+    if (action === "backspace") { if (b.c > 0) set(b.v.slice(0, b.c - 1) + b.v.slice(b.c), b.c - 1); return; }
     if (key.ctrl || key.meta || !input) return;
     insert(input.replace(/\r\n?/g, "\n"));
   }, { isActive: active });
 
   // Bracketed paste arrives as one string; keep it verbatim.
-  usePaste((text) => { if (onPasteText?.(text)) return; insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
+  usePaste((text) => { if (editing.current || onPasteText?.(text)) return; insert(text.replace(/\r\n?/g, "\n")); }, { isActive: active });
 
   // --- render ---------------------------------------------------------------
   const { row, col, rows } = lineInfo();
@@ -194,17 +219,17 @@ export function PromptComposer({ busy, active = true, history = [], onSubmit, on
               <Text color={theme().leaf}>{prefix}</Text>
               {hasCursor ? (
                 <>
-                  {ln.slice(0, col)}
-                  <Text inverse>{ln[col] ?? " "}</Text>
-                  {ln.slice(col + 1)}
+                  {printable(ln.slice(0, col))}
+                  <Text inverse>{printable(ln[col] ?? " ")}</Text>
+                  {printable(ln.slice(col + 1))}
                 </>
-              ) : ln}
-              {r === 0 && !b.v ? <Text dimColor> {busy ? "Type your next message: Enter queues it, Ctrl+T sends it now" : "Ask anything, or type / for commands"}</Text> : null}
+              ) : printable(ln)}
+              {r === 0 && !b.v ? <Text dimColor> {canSendEmpty ? "Enter sends the attached text" : busy ? `Type your next message: ${shortcuts.label("send")} queues it, ${shortcuts.label("steer")} sends it now` : "Ask anything, or type / for commands"}</Text> : null}
             </Text>
           );
         })}
       </Box>
-      {b.armed ? <Text dimColor>Press Ctrl+C again to exit</Text> : null}
+      {b.armed ? <Text dimColor>Press {shortcuts.label("cancel-or-exit")} again to exit</Text> : null}
       {list.length > 0 && <SlashCommandMenu query={b.v} selected={Math.min(b.menu, list.length - 1)} commands={list} />}
       {fileList.map((f, i) => <Text key={f} wrap="truncate-end" color={i === Math.min(b.menu, fileList.length - 1) ? theme().leaf : undefined} dimColor={i !== b.menu}>{i === Math.min(b.menu, fileList.length - 1) ? "❯ " : "  "}{f}</Text>)}
     </Box>

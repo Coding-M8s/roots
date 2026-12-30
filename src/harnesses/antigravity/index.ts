@@ -5,7 +5,7 @@
  * Auth:
  *  - gemini_api_key (default): GEMINI_API_KEY goes in the child env only. Roots calls
  *    authenticate("gemini-api-key") even when agy does not advertise it.
- *  - antigravity_login (unclear, opt-in): Roots never calls authenticate (it would open a browser login).
+ *  - antigravity_login: Roots starts only the `agy` on PATH. It never calls authenticate (it would open a browser login).
  *    agy reuses its own login. An ACP "authentication required" error (-32000) becomes a sign-in message.
  *  - Both modes strip inherited Google and Gemini credential and project variables, so billing cannot move
  *    silently. Roots cannot prove which credential agy uses when both a key and a stored login exist.
@@ -53,6 +53,17 @@ export function agyVersionProblem(text: string | undefined | null): string | nul
   return null;
 }
 
+/** Flags that skip every question, or turn agy into a model for another program. Google's terms forbid the second. */
+const REFUSED_FLAGS = ["--dangerously-skip-permissions", "--input-format", "--output-format", "--json-schema", "--remote-agent", "--remote-control", "--settings"];
+
+/** Why this setup must not start, or null. The sign-in is allowed only with the unmodified program. */
+export function agyLaunchProblem(instance: Pick<AgentInstanceConfig, "executable" | "args">, methodId: string): string | null {
+  const flag = instance.args?.find((a) => REFUSED_FLAGS.includes(a.split("=")[0]!));
+  if (flag) return `Roots does not start Antigravity with ${flag.split("=")[0]}.`;
+  if (methodId === "antigravity_login" && instance.executable && instance.executable !== "agy") return "With the Antigravity sign-in, Roots starts only the `agy` on your PATH. Remove the custom program, or use a Gemini API key.";
+  return null;
+}
+
 export interface AntigravityDeps {
   /** Test seam: returns the output of `agy --version`. */
   runVersion?: (exe: string, env: Record<string, string | undefined>) => Promise<string>;
@@ -83,7 +94,9 @@ export function createAntigravityAdapter(
     // The login mode calls no authenticate: agy reuses its own login.
     acpAuthMethodId: (method) => (isKey(method.id) ? { methodId: "gemini-api-key", ifMissing: "force" } : undefined),
     authRequiredMessage: (method) => (isKey(method.id) ? undefined : NOT_SIGNED_IN),
-    preflight: async (exe, env) => {
+    preflight: async (exe, env, method) => {
+      const problem = agyLaunchProblem(instance, method.id);
+      if (problem) return problem;
       try {
         return agyVersionProblem(await (deps.runVersion ?? defaultVersion)(exe, env));
       } catch {

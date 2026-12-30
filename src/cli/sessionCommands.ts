@@ -15,6 +15,7 @@ import { create as createWorktree, remove as removeWorktree } from "../core/work
 import type { NewSession, SessionRow } from "../storage/repositories.ts";
 import { WatchStore, assertWatchable, startSchedule } from "./automation.ts";
 import { agentName, cwdName, findAgent, printable, relTime, table, untilTime } from "./format.ts";
+import { redactSecrets } from "../storage/redact.ts";
 import type { SlashCtx } from "./slashHandlers.ts";
 import { SLASH_COMMANDS } from "./slash.ts";
 
@@ -155,11 +156,14 @@ export function deleteSession(ctx: SlashCtx, row: SessionRow) {
   ctx.open({ kind: "confirm", message: `Delete "${row.title}" and its history?${row.homePath ? ` Its worktree ${row.projectPath} is removed too.` : " Your project files stay."}`, onYes: () => finish(false) });
 }
 
+const COPY_ASKS = "Full access does not carry over. This copy asks before each action.";
+
 async function setSide(ctx: SlashCtx, question: string) {
   const parent = session(ctx.ctl);
-  const row = ctx.ctl.forkSession({ title: `Side: ${question.slice(0, 50) || parent.title}`, kind: "side", parentId: parent.id });
+  const row = ctx.ctl.forkSession({ title: `Side: ${redactSecrets(question).slice(0, 50) || parent.title}`, kind: "side", parentId: parent.id });
   await ctx.pool.open(row.id);
   ctx.say("Side session: the main one is not changed. /back returns, /bring takes the last answer with you.", "dim");
+  if (parent.access === "full") ctx.say(COPY_ASKS, "dim");
   if (question) void ctx.pool.current.submit(question).catch((e) => ctx.say(String(e), "error"));
 }
 
@@ -181,11 +185,32 @@ async function pr(ctx: SlashCtx, arg: string) {
       const base = await git.defaultBranch(cwd);
       if (!branch || branch === base) throw new Error(`You are on ${branch ?? "no branch"}. Pull requests need their own branch: use /worktree, or git switch -c <name>.`);
       const dirty = await git.isDirty(cwd);
-      const title = text || s.title;
+      const [first = "", ...bodyLines] = arg.split(/\r?\n/);
+      const headline = first.trim().slice(sub.length).trim();
+      const customBody = ctl.shortTextChoice() ? bodyLines.join("\n").trim() : "";
+      const title = (customBody ? headline : text) || s.title;
       const commits = (await git.log(cwd, 30)).slice(0, (await git.aheadBehind(cwd))?.ahead || 1);
-      const body = commits.map((c) => `- ${c.subject}`).join("\n");
+      const body = customBody || commits.map((c) => `- ${c.subject}`).join("\n");
+      if (!headline && !customBody) {
+        const draft = await ctl.suggestShortText(
+          "Draft a pull request. Put a short title on line one and its body on the next lines. Use only the commits supplied.",
+          body,
+        );
+        const current = ctl.getState().session;
+        if (ctx.pool.current !== ctl || current?.id !== s.id || current.projectPath !== cwd) return;
+        idle(ctl);
+        if (draft) {
+          const [suggestedTitle = "", ...rest] = draft.split("\n");
+          const suggestedBody = rest.join("\n").trim();
+          if (suggestedTitle.trim() && suggestedBody) {
+            ctx.compose(`/pr ${sub} ${suggestedTitle.trim().slice(0, 120)}\n\n${suggestedBody}`);
+            ctx.say("Review or edit the pull request draft, then press Enter for confirmation.", "dim");
+            return;
+          }
+        }
+      }
       ctx.open({
-        kind: "confirm", message: `Push branch ${branch} and open a ${sub === "draft" ? "draft " : ""}pull request into ${base}?\nTitle: ${title}${dirty ? "\nNote: uncommitted changes are not included. Use /commit first." : ""}`,
+        kind: "confirm", message: `Push branch ${branch} and open a ${sub === "draft" ? "draft " : ""}pull request into ${base}?\nTitle: ${printable(title)}${customBody ? `\n\n${customBody.split("\n").map(printable).join("\n")}` : ""}${dirty ? "\nNote: uncommitted changes are not included. Use /commit first." : ""}`,
         onYes: async () => {
           await git.push(cwd, { setUpstream: true });
           const r = await hosting.createPr(cwd, { title, body, base, draft: sub === "draft" });
@@ -337,7 +362,14 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
     }
     case "reconnect": idle(ctl); ctl.reconnect(); ctx.say("The agent reconnects on your next message and loads new skills and MCP servers.", "dim"); return true;
     case "attach": { if (!arg) throw new Error("Usage: /attach <file or image>   (or type @file in your message)"); ctx.addAttachment(attach(arg.replace(/^"(.*)"$/, "$1"), session(ctl).projectPath)); return true; }
-    case "paste": { const a = await clipboardImage(ctx.dataDir); if (a) ctx.addAttachment(a); else ctx.say("No image on the clipboard, or no clipboard tool (wl-paste, xclip or pngpaste).", "error"); return true; }
+    case "paste": {
+      if (arg === "remove") { ctx.removePaste?.(); return true; }
+      if (arg) throw new Error("Use /paste to attach a clipboard image or /paste remove to detach pasted text.");
+      const a = await clipboardImage(ctx.dataDir);
+      if (a) ctx.addAttachment(a);
+      else ctx.say("No image on the clipboard, or no clipboard tool (wl-paste, xclip or pngpaste).", "error");
+      return true;
+    }
     case "copy": {
       const last = [...ctl.getState().messages].reverse().find((m) => m.role === "assistant" && m.content.trim());
       if (!last) throw new Error("There is no reply to copy.");
@@ -353,7 +385,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       return true;
     }
     case "worktree": { const [n, base] = arg.split(/\s+/); const row = await worktreeSession(ctx, { name: n || undefined, base: base || undefined }); ctx.say(`New session in its own folder: ${row.projectPath} (branch ${row.branch}).`, "dim"); return true; }
-    case "fork": { const row = ctl.forkSession(arg ? { title: arg } : {}); await ctx.pool.open(row.id); ctx.say("This is a copy. The original session is unchanged. Both use the same files.", "dim"); return true; }
+    case "fork": { const row = ctl.forkSession(arg ? { title: arg } : {}); const full = session(ctl).access === "full"; await ctx.pool.open(row.id); ctx.say(`This is a copy. The original session is unchanged. Both use the same files.${full ? ` ${COPY_ASKS}` : ""}`, "dim"); return true; }
     case "side": await setSide(ctx, arg); return true;
     case "back": case "bring": {
       const s = session(ctl);
@@ -370,7 +402,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       if (targets.length < 2 || !prompt) throw new Error("Usage: /compare claude,codex:gpt-5.5 <prompt>   (each agent works in its own worktree)");
       for (const t of targets) if (!ctl.config.getInstance(t.id)) throw new Error(`Unknown agent "${t.id}".`);
       for (const t of targets) {
-        const row = await worktreeSession(ctx, { name: `${t.id}-${prompt.slice(0, 24)}`, open: false, extra: { title: `${t.id}: ${prompt.slice(0, 50)}`, instanceId: t.id, modelId: t.model ?? ctl.config.lastModelByInstance[t.id] } });
+        const row = await worktreeSession(ctx, { name: `${t.id}-${prompt.slice(0, 24)}`, open: false, extra: { title: `${t.id}: ${redactSecrets(prompt).slice(0, 50)}`, instanceId: t.id, modelId: t.model ?? ctl.config.lastModelByInstance[t.id] } });
         await ctx.pool.startInBackground(row, prompt);
         ctx.say(`${t.id} started: /open ${short(row.id)}`, "dim");
       }
@@ -428,13 +460,14 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
       const [src = "", a2] = arg.split(/\s+/);
       let title = "Uncommitted changes";
       let d: git.DiffResult;
+      const opts = { includeWhitespaceView: true };
       if (src === "turn") {
         const r = await turnRange(ctl);
         if (!r) throw new Error("There is no file snapshot of the last turn.");
-        title = "Changes in the last turn"; d = await diffBetween(s.projectPath, r.from, r.to);
-      } else if (src === "branch") { title = `Changes since ${a2 ?? (s.branch && s.baseRef ? "this session started" : "the main branch")}`; d = await git.diff(s.projectPath, { kind: "branch", base: a2 ?? (s.branch ? s.baseRef ?? undefined : undefined) }); }
-      else if (src === "commit") { if (!a2) throw new Error("Usage: /diff commit <sha>   (/log lists commits)"); title = `Commit ${a2}`; d = await git.diff(s.projectPath, { kind: "commit", sha: a2 }); }
-      else if (!src) d = await git.diff(s.projectPath, { kind: "uncommitted" });
+        title = "Changes in the last turn"; d = await diffBetween(s.projectPath, r.from, r.to, opts);
+      } else if (src === "branch") { title = `Changes since ${a2 ?? (s.branch && s.baseRef ? "this session started" : "the main branch")}`; d = await git.diff(s.projectPath, { kind: "branch", base: a2 ?? (s.branch ? s.baseRef ?? undefined : undefined) }, opts); }
+      else if (src === "commit") { if (!a2) throw new Error("Usage: /diff commit <sha>   (/log lists commits)"); title = `Commit ${a2}`; d = await git.diff(s.projectPath, { kind: "commit", sha: a2 }, opts); }
+      else if (!src) d = await git.diff(s.projectPath, { kind: "uncommitted" }, opts);
       else throw new Error("Usage: /diff [turn | branch [base] | commit <sha>]");
       if (!d.files.length) { ctx.say(`${title}: none.`, "dim"); return true; }
       ctx.open({ kind: "diff", title, diff: d });
@@ -443,9 +476,21 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
     case "log": { const l = await git.log(session(ctl).projectPath, 20); ctx.say(l.length ? l.map((c) => `${c.sha.slice(0, 8)}  ${relTime(c.ts).padEnd(8)}  ${printable(c.subject)}`).join("\n") : "No commits yet.", "dim"); return true; }
     case "commit": {
       idle(ctl);
-      const cwd = session(ctl).projectPath;
+      const origin = session(ctl);
+      const cwd = origin.projectPath;
       const d = await git.diff(cwd, { kind: "uncommitted" });
       if (!d.files.length) throw new Error("There is nothing to commit.");
+      if (!arg) {
+        const draft = await ctl.suggestShortText("Return one short commit subject, with no quotes or Markdown.", d.patch);
+        const current = ctl.getState().session;
+        if (ctx.pool.current !== ctl || current?.id !== origin.id || current.projectPath !== cwd) return true;
+        idle(ctl);
+        if (draft) {
+          ctx.compose(`/commit ${draft.replace(/\s+/g, " ").slice(0, 100)}`);
+          ctx.say("Review or edit the commit message, then press Enter for confirmation.", "dim");
+          return true;
+        }
+      }
       const message = arg || git.suggestCommitMessage(d.files);
       ctx.open({ kind: "confirm", message: `Commit ${d.files.length} file${d.files.length > 1 ? "s" : ""} on ${(await git.currentBranch(cwd)) ?? "a detached HEAD"}?\n${d.files.slice(0, 8).map((f) => `  ${f.status} ${printable(f.path)}`).join("\n")}${d.files.length > 8 ? `\n  and ${d.files.length - 8} more` : ""}\nMessage: ${message}`, onYes: async () => { const c = await git.commit(cwd, { message }); ctx.say(`Committed ${c.sha.slice(0, 8)} ${c.subject}`, "dim"); } });
       return true;
@@ -513,7 +558,7 @@ export async function runSessionCommand(ctx: SlashCtx, name: string, arg: string
         const m = /^add\s+"([^"]+)"\s+([\s\S]+)$/.exec(arg);
         if (!m) throw new Error('Usage: /schedule add "daily 09:00" <prompt>   (also "every 2h", "weekdays 09:00", "once 2026-12-24T09:00")');
         const rule = parseRule(m[1]!);
-        const row = repos.schedules.create({ name: m[2]!.replace(/\s+/g, " ").slice(0, 40), projectPath: home(s), prompt: m[2]!, rule: m[1]!, instanceId: s.activeInstanceId, modelId: s.activeModelId, access: s.access === "full" ? "ask" : s.access, nextRunAt: nextRun(rule, Date.now()) });
+        const row = repos.schedules.create({ name: redactSecrets(m[2]!).replace(/\s+/g, " ").slice(0, 40), projectPath: home(s), prompt: m[2]!, rule: m[1]!, instanceId: s.activeInstanceId, modelId: s.activeModelId, access: s.access === "full" ? "ask" : s.access, nextRunAt: nextRun(rule, Date.now()) });
         ctx.say(`Scheduled ${describeRule(rule)} with ${agentName(ctl.getState(), s.activeInstanceId)}, access: ${row.access}. It runs while Roots is open, or with: roots schedule serve`, "dim");
         return true;
       }

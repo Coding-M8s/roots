@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { Box, Text, useApp } from "ink";
 import type { AgentView, RootsController } from "../core/controller.ts";
-import { droppedImage, clipboardImage, mentionedFiles } from "../core/attachments.ts";
+import { attachPaste, discardPaste, droppedImage, clipboardImage, mentionedFiles, type PasteAttachment } from "../core/attachments.ts";
 import { git } from "../core/git.ts";
 import { SessionPool } from "../core/pool.ts";
 import { runCommand } from "../core/project.ts";
@@ -27,6 +27,10 @@ import { LoginPicker } from "./components/LoginPicker.tsx";
 import { signInAgent } from "./login.ts";
 import { PROBE_FRESH_MS, authItems, chooseAuth, runSlash, type Overlay, type SlashCtx } from "./slashHandlers.ts";
 import { TranscriptStore, type Tone } from "./transcript.ts";
+import { recentToolOutputs, toolDisplay } from "./toolDisplay.ts";
+import { ToolOutputView } from "./components/ToolOutputView.tsx";
+import { editPrompt } from "./promptEditor.ts";
+import { KEY_BINDINGS_PREF, KeyBindingsContext, keyLabel, readBindings } from "./keyBindings.ts";
 
 export interface AppProps {
   controller: RootsController;
@@ -68,13 +72,15 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const pool = useRef<SessionPool>(givenPool ?? new SessionPool(controller)).current;
   const ctl = pool.current;
   const { state, reasoning } = useController(ctl);
+  const tools = toolDisplay(ctl.config.preferences.get("toolDisplay"));
+  const bindings = readBindings(ctl.config.preferences.get(KEY_BINDINGS_PREF));
   const store = useRef<TranscriptStore>(new TranscriptStore({ imagePrinted })).current;
   const [, bump] = useReducer((x: number) => x + 1, 0);
   const [ready, setReady] = useState(false);
   const [overlay, setOverlay] = useState<Overlay | undefined>();
   const history = useRef<string[]>([]).current;
   const [insert, setInsert] = useState<{ id: number; text: string } | undefined>();
-  const [files, setFiles] = useState<Attachment[]>([]);
+  const [files, setFiles] = useState<(Attachment | PasteAttachment)[]>([]);
   const [run, setRun] = useState<ProjectRun | undefined>();
   const fileList = useRef<{ cwd: string; at: number; names: string[] }>({ cwd: "", at: 0, names: [] }).current;
 
@@ -82,7 +88,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const say = useCallback((text: string, tone: Tone = "info") => {
     // Right after a session switch the store still holds the old one; a notice put there would be lost with it.
     const st = pool.current.getState();
-    if (readyRef.current) store.sync(st, st.session?.projectPath ?? cwd);
+    if (readyRef.current) store.sync(st, st.session?.projectPath ?? cwd, toolDisplay(pool.current.config.preferences.get("toolDisplay")));
     store.notice(text, tone);
     bump();
   }, [store]);
@@ -125,7 +131,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     if (ready && activeId) ctl.probeAgent(activeId, { maxAgeMs: PROBE_FRESH_MS }).catch(() => {});
   }, [ready, activeId]);
 
-  if (ready) store.sync(state, state.session?.projectPath ?? cwd);
+  if (ready) store.sync(state, state.session?.projectPath ?? cwd, tools);
   const root = state.session?.projectPath ?? cwd;
 
   /** Tracked and new files for @completion, refreshed in the background. */
@@ -145,6 +151,25 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   };
   const compose = (text: string) => setInsert((i) => ({ id: (i?.id ?? 0) + 1, text }));
   const addAttachment = (a: Attachment) => setFiles((l) => (l.some((x) => x.path === a.path) ? l : [...l, a]));
+  const latestPaste = files.findLast((f): f is PasteAttachment => "pasteBytes" in f);
+  const removePaste = (inline = false): string | undefined => {
+    if (!latestPaste) { say("No pasted text attachment.", "dim"); return undefined; }
+    const text = discardPaste(latestPaste, inline);
+    setFiles((list) => list.filter((f) => f.path !== latestPaste.path));
+    if (!inline) say("Pasted text removed.", "dim");
+    return text;
+  };
+  const handlePaste = (text: string): boolean => {
+    try {
+      const file = attachPaste(text, dataDir) ?? droppedImage(text);
+      if (!file) return false;
+      addAttachment(file);
+      return true;
+    } catch (e) {
+      say(`Could not attach the pasted text. ${errText(e)}`, "error");
+      return false;
+    }
+  };
   /** Run something the user confirmed or picked; show a failure instead of crashing. */
   const attempt = (f: () => unknown) => { void (async () => { try { await f(); } catch (e) { say(errText(e), "error"); } })(); };
   const runProjectCommand = (name: string, command: string, dir: string) => {
@@ -167,7 +192,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   };
 
   const ctx: SlashCtx = {
-    ctl, pool, cwd, dataDir, dbPath, say, compose, addAttachment, runProjectCommand,
+    ctl, pool, cwd, dataDir, dbPath, say, compose, addAttachment, removePaste, runProjectCommand,
     open: setOverlay,
     redraw: () => { store.sessionId = undefined; bump(); },
     clear: () => {
@@ -178,25 +203,27 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     exit: () => exit(),
   };
 
-  const submit = (text: string) => {
+  const takeAttachments = (text: string): Attachment[] => {
+    const all = [...files, ...mentionedFiles(text, root)].filter((a, i, l) => l.findIndex((x) => x.path === a.path) === i);
+    if (files.length) setFiles([]);
+    return all;
+  };
+  const submit = (draft: string) => {
+    const text = draft || "Read the attached text.";
     history.push(text);
-    const take = (): Attachment[] => {
-      const all = [...files, ...mentionedFiles(text, root)].filter((a, i, l) => l.findIndex((x) => x.path === a.path) === i);
-      if (files.length) setFiles([]);
-      return all;
-    };
     if (text.startsWith("//") && parseSlash(text.slice(1))) attempt(() => ctl.submit(text.slice(1), { raw: true }));
     else if (text.startsWith("/") && parseSlash(text) && !/^\/[^\s]*\//.test(text)) attempt(() => runSlash(ctx, text));
     else {
       const others = pool.sharingDirectory(ctl);
       if (others.length && !state.busy) say(`Note: "${others[0]}" also works in this folder now. They can overwrite each other's files. /worktree gives a session its own folder.`, "dim");
-      const attachments = take();
+      const attachments = takeAttachments(text);
       attempt(() => ctl.submit(text, attachments.length ? { attachments } : {}));
     }
   };
-  const steer = (text: string) => {
+  const steer = (draft: string) => {
+    const text = draft || "Read the attached text.";
     history.push(text);
-    const attachments = mentionedFiles(text, root);
+    const attachments = takeAttachments(text);
     attempt(async () => { if ((await ctl.steer(text, attachments.length ? attachments : undefined)) === "queued") say("The agent cannot take a message now. It is queued.", "dim"); });
   };
   /** Drafts survive a restart, unless one looks like it holds a secret. */
@@ -204,7 +231,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const stash = (text: string): string | undefined => {
     const prefs = ctl.config.preferences;
     if (text.trim()) {
-      try { prefs.set("drafts", [...drafts(), text].slice(-100)); say("Draft stored. Ctrl+S in an empty line brings it back.", "dim"); return undefined; }
+      try { prefs.set("drafts", [...drafts(), text].slice(-100)); say(`Draft stored. ${keyLabel("composer", "store-draft", bindings)} in an empty line brings it back.`, "dim"); return undefined; }
       catch { say("This draft looks like it contains a secret, so it was not stored.", "error"); return text; }
     }
     const l = drafts();
@@ -217,6 +244,12 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   const perm = turn?.permission;
   const question = perm ? undefined : turn?.questions[0];
   const agent = findAgent(state, sess?.activeInstanceId);
+  const openToolOutput = () => {
+    if (!sess) return;
+    const outputs = recentToolOutputs(ctl.getState().messages, ctl.repos.events.list(sess.id));
+    if (!outputs.length) return say("No recent tool calls.", "dim");
+    setOverlay({ kind: "tool-output", outputs });
+  };
   const close = () => setOverlay(undefined);
 
   const doSwitch = async (agentId: string, modelId?: string) => {
@@ -225,8 +258,13 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     if (ok) say(`Switched to ${agentName(ctl.getState(), agentId)}${modelId ? ` (${modelId})` : ""}. Context will be handed off on your next message.`, "dim");
   };
 
-  /** Give the terminal to a program (a sign-in command) and take it back: Ink clears its screen, stops reading keys, then redraws. */
+  /** Give the terminal to a program and take it back after the program exits. */
   const suspend = async <T,>(fn: () => Promise<T>): Promise<T> => { let r!: T; await suspendTerminal(async () => { r = await fn(); }); return r; };
+
+  const editDraft = async (text: string): Promise<string | undefined> => {
+    try { return await editPrompt(text, suspend); }
+    catch (e) { say(errText(e), "error"); return undefined; }
+  };
 
   let overlayEl: React.ReactNode = null;
   if (overlay?.kind === "agent") {
@@ -285,8 +323,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   } else if (overlay?.kind === "pick") {
     const o = overlay;
     overlayEl = <Picker key={o.title} filter title={o.title} subtitle={o.subtitle} items={o.items} onCancel={close} onSelect={(it) => { close(); attempt(() => o.onPick(it.id)); }} />;
+  } else if (overlay?.kind === "tool-output") {
+    overlayEl = <ToolOutputView outputs={overlay.outputs} isActive={!perm && !question} onClose={close} />;
   } else if (overlay?.kind === "diff") {
-    overlayEl = <DiffView title={overlay.title} diff={overlay.diff} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
+    overlayEl = <DiffView title={overlay.title} diff={overlay.diff} isActive={!perm && !question} onClose={(c) => { close(); if (c.length) compose(commentsToPrompt(c)); }} />;
   } else if (overlay?.kind === "auth") {
     const id = overlay.instanceId;
     overlayEl = (
@@ -305,10 +345,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
     overlayEl = <ConfirmPrompt message={o.message} onAnswer={(yes) => { close(); if (yes) attempt(() => o.onYes()); else say("Cancelled.", "dim"); }} />;
   }
 
-  return (
+  const content = (
     <Box flexDirection="column">
       <Transcript items={store.items} epoch={store.epoch} />
-      {turn && <ActiveStreamingResponse turn={turn} reasoning={reasoning} />}
+      {turn && <ActiveStreamingResponse turn={turn} reasoning={reasoning} tools={tools} />}
       {state.error && !state.busy ? <ErrorNotice message={state.error} /> : null}
       {perm && (
         <PermissionPrompt
@@ -320,7 +360,7 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         />
       )}
       {question && (
-        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
+        <QuestionPrompt key={question.requestId} request={question} isActive={!overlay || overlay.kind === "tool-output" || overlay.kind === "diff"} onAnswer={(a) => attempt(() => ctl.answerQuestion(question.requestId, a))} />
       )}
       {overlayEl}
       {run && (
@@ -336,7 +376,10 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
         </Box>
       )}
       {state.goal && <Text dimColor wrap="truncate-end">Goal: {printable(state.goal.text)} · /goal stop</Text>}
-      {files.length > 0 && <Text dimColor wrap="truncate-end">Attached: {files.map((f) => cwdName(f.path)).join(", ")}</Text>}
+      {files.length > 0 && <Text dimColor wrap="truncate-end">
+        Attached: {files.map((f) => "pasteBytes" in f ? `Pasted text (${Math.ceil(f.pasteBytes / 1024)} KB)` : cwdName(f.path)).join(", ")}
+      </Text>}
+      {latestPaste && <Text dimColor wrap="truncate-end">{keyLabel("composer", "insert-paste", bindings)} insert last paste · /paste remove</Text>}
       {ready && (
         <Box display={overlay || perm || question ? "none" : "flex"} flexDirection="column" marginTop={1}>
           <PromptComposer
@@ -347,8 +390,14 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
             onInterrupt={() => { if (run && !state.busy) run.abort.abort(); else void ctl.cancel(); }}
             onSteer={steer}
             onStash={stash}
+            onEditPrompt={editDraft}
+            onToolOutput={openToolOutput}
             onPasteImage={() => attempt(async () => { const a = await clipboardImage(dataDir); if (a) addAttachment(a); else say("No image on the clipboard.", "dim"); })}
-            onPasteText={(t) => { const a = droppedImage(t); if (a) addAttachment(a); return !!a; }}
+            onPasteText={handlePaste}
+            canSendEmpty={!!latestPaste}
+            onInlinePaste={latestPaste ? () => {
+              try { return removePaste(true); } catch (e) { say(errText(e), "error"); return undefined; }
+            } : undefined}
             findFiles={findFiles}
             insert={insert}
             onExit={() => exit()}
@@ -377,4 +426,5 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
       )}
     </Box>
   );
+  return <KeyBindingsContext.Provider value={bindings}>{content}</KeyBindingsContext.Provider>;
 }

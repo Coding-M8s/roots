@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
 /**
  * Claude Code adapter over @anthropic-ai/claude-agent-sdk (runs the unmodified official `claude` binary).
  *
@@ -97,7 +98,7 @@ export interface ClaudeAdapterOptions {
 }
 
 export const NO_KEY_DETAIL =
-  "ANTHROPIC_API_KEY not set — run `roots auth set-key ANTHROPIC_API_KEY`. Claude Code login is an opt-in alternative (see README); the API key is the recommended method.";
+  "ANTHROPIC_API_KEY not set. Run `roots setup claude`.";
 
 export function permissionOptions(): PermissionOption[] {
   return [
@@ -539,7 +540,27 @@ export class ClaudeAdapter implements AgentAdapter {
     return mod.query as unknown as ClaudeQueryFn;
   }
 
-  async *execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
+  async shortText(modelId: string, prompt: string, signal: AbortSignal): Promise<string | undefined> {
+    const cwd = await mkdtemp(join(tmpdir(), "roots-short-text-"));
+    const id = randomUUID();
+    try {
+      const session: AgentSession = { rootsSessionId: id, instanceId: this.instanceId, nativeSessionId: "", cwd, modelId };
+      const parts: string[] = [];
+      for await (const event of this.runQuery(session, { turnId: id, prompt }, signal, true)) {
+        if (event.type === "message.completed") parts.push(event.text);
+        if (event.type === "turn.completed") return parts.join("\n").trim() || undefined;
+        if (event.type === "execution.error" || event.type === "execution.cancelled") return undefined;
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  execute(session: AgentSession, request: AgentRequest, signal: AbortSignal): AsyncIterable<AgentEvent> {
+    return this.runQuery(session, request, signal, false);
+  }
+
+  private async *runQuery(session: AgentSession, request: AgentRequest, signal: AbortSignal, short: boolean): AsyncIterable<AgentEvent> {
     const turnId = request.turnId;
     const wrap = (body: AgentEventBody, meta?: Record<string, unknown>): AgentEvent => ({
       rootsSessionId: session.rootsSessionId,
@@ -642,26 +663,29 @@ export class ClaudeAdapter implements AgentAdapter {
     };
 
     const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
-    const plan = request.plan === true;
-    const mode = plan ? { permissionMode: "plan" } : permissionModeFor(access);
+    // A plan turn and a short text run are locked down: no settings, no MCP servers, no saved session.
+    const plan = !short && request.plan === true;
+    const locked = plan || short;
+    const mode = locked ? { permissionMode: "plan" } : permissionModeFor(access);
     const options: Record<string, any> = {
       cwd: session.cwd,
       ...mode,
-      canUseTool: plan ? async () => ({ behavior: "deny", message: "Planning permits only built-in file reads." }) : canUseTool,
-      includePartialMessages: true,
+      canUseTool: locked ? async () => ({ behavior: "deny", message: plan ? "Planning permits only built-in file reads." : "Short text runs have no tools." }) : canUseTool,
+      includePartialMessages: !short,
       ...(request.effort ? { effort: request.effort } : {}),
       abortController: abort,
       pathToClaudeCodeExecutable: exe,
       env: loginMode ? buildLoginEnv(this.o.instance) : buildChildEnv(this.o.instance.env, apiKey!),
       // API-key mode: never load project/user/local settings (permissions.allow, env, apiKeyHelper).
       // Login mode: only the user's own Claude settings.
-      settingSources: loginMode && !plan ? ["user"] : [],
+      settingSources: loginMode && !locked ? ["user"] : [],
       additionalDirectories: [session.cwd],
       // --bare would skip OAuth/keychain, so login mode must not pass it.
       ...(loginMode ? {} : { extraArgs: { bare: null } }),
-      ...(plan ? {
+      ...(locked ? {
         extraArgs: { ...(loginMode ? {} : { bare: null }), restricted: null, "safe-mode": null },
-        tools: ["Read", "Glob", "Grep"],
+        tools: plan ? ["Read", "Glob", "Grep"] : [],
+        ...(short ? { maxTurns: 1 } : {}),
         strictMcpConfig: true,
         persistSession: false,
         verbatimPrompts: true,
@@ -682,9 +706,9 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
     let servers: Record<string, any> | undefined;
-    if (!plan && this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
+    if (!locked && this.o.instance.trustProjectMcp) servers = loadTrustedMcpServers(join(session.cwd, ".mcp.json"));
     // Roots list wins on a name clash. Stdio servers never inherit Claude credentials through their env.
-    if (!plan && session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
+    if (!locked && session.mcpServers?.length) servers = { ...servers, ...sharedMcpConfig(session.mcpServers) };
     if (servers) options.mcpServers = servers;
     if (session.modelId && session.modelId !== "default") options.model = session.modelId;
     if (!plan && session.nativeSessionId) options.resume = session.nativeSessionId;

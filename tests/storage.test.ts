@@ -87,6 +87,15 @@ describe("assertNoSecrets", () => {
 
 describe("secret redaction and file permissions", () => {
   const KEY = "sk-ant-api03-abcdefghijklmnop1234";
+  test("titles and schedule names are stored without keys", () => {
+    const { repos } = makeApp();
+    const key = `sk-ant-${"a".repeat(24)}`;
+    const row = repos.sessions.create("/p", `use ${key}`);
+    expect(row.title).toBe("use [REDACTED]");
+    repos.sessions.rename(row.id, `again ${key}`);
+    expect(repos.sessions.get(row.id)!.title).toBe("again [REDACTED]");
+    expect(repos.schedules.create({ name: key, projectPath: "/p", prompt: "x", rule: "every 2h" }).name).toBe("[REDACTED]");
+  });
   test("redactSecrets handles keys, bearer tokens, private keys, assignments; idempotent", () => {
     const t = `key ${KEY} gh ghp_abcdefghijklmnopqrstuvwx Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123 OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstu -----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY----- ok`;
     const r = redactSecrets(t);
