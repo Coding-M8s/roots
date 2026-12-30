@@ -57,10 +57,32 @@ describe("access level decisions", () => {
     expect(isProjectFile(join(d, "deep/new/file.ts"), d)).toBe(true);
     expect(isProjectFile(d, d)).toBe(false);
   });
+  test("refuse links that leave the project, with or without a target", () => {
+    const d = tmp();
+    const other = tmp();
+    writeFileSync(join(other, "there.md"), "x");
+    symlinkSync(join(other, "missing.md"), join(d, "notes.md"));
+    symlinkSync(join(other, "there.md"), join(d, "there.md"));
+    expect(isProjectFile(join(d, "notes.md"), d)).toBe(false);
+    expect(isProjectFile(join(d, "notes.md/new.ts"), d)).toBe(false);
+    expect(isProjectFile(join(d, "there.md"), d)).toBe(false);
+    expect(isProjectFile(join(d, "new.md"), d)).toBe(true);
+  });
 });
 
 describe("access level in the controller", () => {
   const ask = { script: { permission: { title: "p" }, deltas: ["ok"] } };
+  test("a session saved at full access opens at ask", async () => {
+    const t = await start();
+    const id = t.ctl.getState().session!.id;
+    t.ctl.setAccess("full");
+    expect(t.ctl.forkSession().access).toBe("ask");
+    await t.ctl.resumeSession(id);
+    expect(t.ctl.getState().session!.access).toBe("ask");
+    expect(t.repos.sessions.get(id)!.access).toBe("ask");
+    await t.ctl.resumeSession(id, { access: "full" });
+    expect(t.ctl.getState().session!.access).toBe("full");
+  });
   test("full: Roots answers for an agent that always asks; ask waits for the user", async () => {
     const t = await start({ mocks: { "mock-a": ask } });
     const a = t.adapter("mock-a");

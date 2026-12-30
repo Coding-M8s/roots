@@ -1,15 +1,18 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AccessLevel, AgentEvent, PermissionOption } from "./types.ts";
 
 type Requested = Extract<AgentEvent, { type: "permission.requested" }>;
 
-/** Real location of a path that may not exist yet: resolves links in the part that does. */
-function realTarget(p: string): string {
+const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+
+/** Real location of a path that may not exist yet: resolves links in the part that does. Undefined for a link that cannot be resolved. */
+function realTarget(p: string): string | undefined {
   let head = resolve(p);
   const tail: string[] = [];
   while (true) {
     try { return join(realpathSync(head), ...tail); } catch { /* not there yet: go up */ }
+    if (isLink(head)) return undefined;
     const up = dirname(head);
     if (up === head) return resolve(p);
     tail.unshift(basename(head));
@@ -20,7 +23,10 @@ function realTarget(p: string): string {
 /** Inside the project after links are resolved, and not in its Git data (hooks there run as commands). */
 export function isProjectFile(path: string, cwd: string): boolean {
   if (!isAbsolute(path)) return false;
-  const rel = relative(realTarget(cwd), realTarget(path));
+  const root = realTarget(cwd);
+  const target = realTarget(path);
+  if (!root || !target) return false;
+  const rel = relative(root, target);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) && !rel.split(sep).includes(".git");
 }
 

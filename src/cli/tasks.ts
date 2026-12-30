@@ -7,6 +7,7 @@ import { createInterface } from "node:readline";
 import { checkAuthAllowed, unattendedRefusal } from "../core/compliance.ts";
 import { ROOTS_SERVER } from "../core/mcp.ts";
 import { ACCESS_LEVELS, type AccessLevel, type SharedMcpServer } from "../core/types.ts";
+import { redactSecrets } from "../storage/redact.ts";
 import { create as createWorktree } from "../core/worktrees.ts";
 import { repoRoot } from "../core/git.ts";
 import { ConfigService } from "../config/config.ts";
@@ -77,11 +78,13 @@ export async function serveTasks(parentId: string, dataDir: string, dbPath: stri
       const no = gate.allowed ? unattendedRefusal(inst) : gate.reason;
       if (no) throw new Error(no);
       if (running.size >= MAX_RUNNING) throw new Error(`${MAX_RUNNING} tasks already run. Wait for one to finish.`);
-      const access = (ACCESS_LEVELS as readonly string[]).includes(parent.access) ? (parent.access as AccessLevel) : "ask";
+      // A task runs with nobody watching: it never gets more than "edits".
+      const inherited = (ACCESS_LEVELS as readonly string[]).includes(parent.access) ? (parent.access as AccessLevel) : "ask";
+      const access: AccessLevel = inherited === "ask" ? "ask" : "edits";
       const home = parent.homePath ?? parent.projectPath;
       const inRepo = !!(await repoRoot(parent.projectPath));
       const wt = a.separate_folder === false || !inRepo ? undefined : await createWorktree({ repo: parent.projectPath, dataDir, name: prompt.slice(0, 40) });
-      const row = repos.sessions.create(wt?.path ?? parent.projectPath, `Task: ${prompt.replace(/\s+/g, " ").slice(0, 60)}`, inst.id, typeof a.model === "string" ? a.model : config.lastModelByInstance[inst.id], {
+      const row = repos.sessions.create(wt?.path ?? parent.projectPath, `Task: ${redactSecrets(prompt).replace(/\s+/g, " ").slice(0, 60)}`, inst.id, typeof a.model === "string" ? a.model : config.lastModelByInstance[inst.id], {
         homePath: wt ? home : parent.homePath ?? undefined, branch: wt?.branch, baseRef: wt?.baseRef, access, kind: "task", parentId,
       });
       const proc = Bun.spawn([...selfCommand(), "run", "--session", row.id, "--quiet"], { stdin: new TextEncoder().encode(prompt), stdout: "ignore", stderr: "ignore", cwd: row.projectPath, env: { ...process.env, ROOTS_DATA_DIR: dataDir } });

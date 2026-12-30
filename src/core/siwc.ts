@@ -248,8 +248,8 @@ export function startLoopback(expectedState: string, opts: { port?: number; time
     const u = new URL(req.url);
     if (u.pathname !== SIWC.callbackPath) return new Response("Not found", { status: 404 });
     const done = (msg: string, status = 200) => new Response(`<!doctype html><meta charset="utf-8"><title>Roots</title><p>${msg}</p>`, { status, headers: { "content-type": "text/html; charset=utf-8" } });
+    // Only the request that carries our state ends the wait. Any other one is answered and ignored.
     if (u.searchParams.get("state") !== expectedState) {
-      reject(new SiwcError("OAuth state mismatch; sign-in aborted"));
       return done("Sign-in failed (state mismatch). You can close this tab.", 400);
     }
     const error = u.searchParams.get("error");

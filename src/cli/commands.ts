@@ -376,7 +376,11 @@ export async function cmdRun(a: ParsedArgs): Promise<number> {
   process.on("SIGTERM", onSignal);
   try {
     const sid = flagStr(a, "session");
-    if (sid) await ctl.resumeSession(sid);
+    if (sid) {
+      const wasFull = ctl.repos.sessions.find(sid)?.access === "full";
+      await ctl.resumeSession(sid, { access: access as AccessLevel | undefined });
+      if (wasFull && !access) info("Full access has ended for this session. It now asks before each action. Add --access full to turn it on again.");
+    }
     else if (flagBool(a, "worktree")) {
       const repo = (await repoRoot(process.cwd())) ?? process.cwd();
       const wt = await createWorktree({ repo, dataDir: rt.dataDir, name: prompt.slice(0, 40), base: flagStr(a, "base") });
