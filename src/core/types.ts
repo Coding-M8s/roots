@@ -132,6 +132,8 @@ export interface AgentCapabilities {
   steer?: boolean;
   /** "/compact" sent as a raw command shortens the native context. */
   compact?: boolean;
+  /** Can run an isolated, read-only planning turn. */
+  plan?: boolean;
   /** Provider-specific extension flags. */
   extensions?: Record<string, unknown>;
 }
@@ -184,6 +186,7 @@ export interface AgentRequest {
   /** Access level for this turn. Default "ask". May differ from the level the session started with. */
   access?: AccessLevel;
   effort?: string;
+  plan?: boolean;
   /**
    * The prompt is one of the agent's own slash commands: deliver it verbatim, with nothing before it.
    * handoffContext is never set together with this.

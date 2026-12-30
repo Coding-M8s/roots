@@ -151,6 +151,16 @@ Type `/access` and select a level. The level is for this conversation only.
 > The agent can then delete files, run all commands and use your logged-in tools.
 > Text on a web page or in a file can trick an agent. Use `full` only in a place where nothing can be lost.
 
+### Plan before the agent changes files
+
+Type `/plan <prompt>` with Claude or Codex. The agent reads the project and returns a plan. It cannot change files, at any access level.
+
+- Type a message to revise the plan.
+- Type `/plan` to accept or stop. You can also type `/plan accept` or `/plan stop`.
+- Accept starts the work at your current access level.
+
+Codex has a limit. Roots starts a Codex plan only when Codex confirms a read-only thread with all MCP servers off. If it does not, Roots sends nothing and tells you. Use Claude for the plan: type `/agent claude`, then `/plan` again.
+
 ### Work on two things at the same time
 
 | You want to | Type |

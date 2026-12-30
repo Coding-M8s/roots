@@ -85,6 +85,38 @@ export function codexAccess(level: AccessLevel | string | undefined): CodexAcces
   }
 }
 
+const PLAN_ACCESS: CodexAccess = { ...codexAccess("ask"), approvalPolicy: "never" };
+const PLAN_CONFIG = {
+  "features.apps": false,
+  "features.browser_use": false,
+  "features.browser_use_external": false,
+  "features.computer_use": false,
+  "features.hooks": false,
+  "features.plugins": false,
+  "features.remote_plugin": false,
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "features.skill_mcp_dependency_install": false,
+  web_search: "disabled",
+};
+
+/**
+ * The protocol lets Codex list a server with the state "disabled". A planning thread accepts only that
+ * (not yet checked against a real Codex): any other or unknown state, or anything to call or read,
+ * refuses the plan.
+ */
+function mcpServerOff(s: any): boolean {
+  return s?.runtimeStatus === "disabled" && !Object.keys(s.tools ?? {}).length && !s.resources?.length && !s.resourceTemplates?.length;
+}
+
+const MCP_STATES = ["notStarted", "starting", "connected", "authenticationRequired", "failed", "cancelled", "disabled", null];
+
+/** Which servers stopped a plan: cleaned names and known states only, never anything else Codex said. */
+function mcpNames(list: any[]): string {
+  const shown = list.slice(0, 3).map((s) => `${String(s?.name).replace(/[^\w.-]/g, "").slice(0, 32)}: ${MCP_STATES.includes(s?.runtimeStatus) ? s.runtimeStatus : "unknown"}`);
+  return ` (${shown.join(", ")}${list.length > 3 ? `, and ${list.length - 3} more` : ""})`;
+}
+
 /** Roots shared MCP servers -> Codex `config.mcp_servers`. Values go over JSON-RPC, never argv. */
 export function mcpConfig(list: SharedMcpServer[] | undefined): Record<string, unknown> | undefined {
   if (!list?.length) return undefined;
@@ -413,6 +445,7 @@ export interface CodexAdapterOptions {
 interface TurnState {
   threadId: string;
   turnId?: string;
+  plan?: boolean;
   queue: AsyncQueue<TurnItem>;
   done: boolean;
   cwd: string;
@@ -500,7 +533,7 @@ export class CodexAdapter implements AgentAdapter {
       accessLevels: ["ask", "edits", "auto", "full"],
       accessEnforcedBy: "agent",
       steer: true,
-      compact: true,
+      compact: true, plan: true,
       extensions: { appServer: true },
     };
   }
@@ -833,6 +866,14 @@ export class CodexAdapter implements AgentAdapter {
       const child = this.children.get(threadId);
       if (child && !child.owner.done) { t = child.owner; subagent = child.label; }
     }
+    if (t?.plan && method === "mcpServer/elicitation/request") {
+      void peer.respond(id, { action: "decline", content: null, _meta: null }).catch(() => {});
+      return;
+    }
+    if (t?.plan && method === "item/permissions/requestApproval") {
+      void peer.respond(id, { permissions: {}, scope: "turn" }).catch(() => {});
+      return;
+    }
     if (method === "item/tool/requestUserInput") return this.onUserInput(peer, id, t, params);
     if (method === "mcpServer/elicitation/request") return this.onElicitation(peer, id, t, params);
     if (method === "item/permissions/requestApproval") return this.onPermissions(peer, id, t, params, subagent);
@@ -841,7 +882,7 @@ export class CodexAdapter implements AgentAdapter {
       return;
     }
     const deny = () => peer.respond(id, kind === "v2" ? { decision: "decline" } : { decision: legacyDecision("decline") });
-    if (!t || t.done) {
+    if (!t || t.done || t.plan) {
       void deny();
       return;
     }
@@ -1057,7 +1098,49 @@ export class CodexAdapter implements AgentAdapter {
     }
 
     const access = request.access ?? (session.native as { access?: AccessLevel } | undefined)?.access;
-    if (this.expectation(gate.method) === "siwc" && !this.liveThreads.has(session.nativeSessionId)) {
+    const plan = request.plan === true;
+    let threadId = session.nativeSessionId;
+    if (plan) {
+      // Codex errors can quote server settings, so only these fixed words are ever shown.
+      let step = "open a read-only thread";
+      let found = "";
+      try {
+        const effective = await peer.request("config/read", { cwd: session.cwd, includeLayers: false });
+        const configuredServers = Object.keys(effective.config?.mcp_servers ?? {});
+        const disabledServers = Object.fromEntries(configuredServers.map((name) => [name, { enabled: false }]));
+        const res = await peer.request("thread/start", {
+          ...this.threadParams({ rootsSessionId: session.rootsSessionId, cwd: session.cwd, modelId: session.modelId }),
+          sandbox: PLAN_ACCESS.sandbox,
+          approvalPolicy: PLAN_ACCESS.approvalPolicy,
+          config: { ...PLAN_CONFIG, mcp_servers: disabledServers },
+          ephemeral: true,
+          developerInstructions: "Return a plan based on read-only inspection. Do not change state or execute the plan.",
+          serviceName: "roots",
+        });
+        threadId = res.thread.id;
+        step = "confirm a read-only thread";
+        if (res.sandbox?.type !== "readOnly" || res.sandbox.networkAccess !== false || res.approvalPolicy !== "never") {
+          throw new Error(step);
+        }
+        step = "confirm that its MCP servers are off";
+        let cursor: string | undefined;
+        for (let page = 0; page === 0 || cursor; page++) {
+          const mcp: any = await peer.request("mcpServerStatus/list", { threadId, detail: "toolsAndAuthOnly", ...(cursor ? { cursor } : {}) });
+          if (page >= 20 || !Array.isArray(mcp?.data)) throw new Error(step);
+          const on = mcp.data.filter((s: unknown) => !mcpServerOff(s));
+          if (on.length) {
+            found = mcpNames(on);
+            throw new Error(step);
+          }
+          cursor = mcp.nextCursor ?? undefined;
+        }
+      } catch {
+        if (threadId && threadId !== session.nativeSessionId) void peer.request("thread/unsubscribe", { threadId }).catch(() => {});
+        yield wrap({ type: "execution.error", message: `Plan not started: Codex did not ${step}${found}. Use Claude for the plan: type /agent claude, then /plan again.`, recoverable: false });
+        return;
+      }
+    }
+    if (!plan && this.expectation(gate.method) === "siwc" && !this.liveThreads.has(session.nativeSessionId)) {
       try {
         const ra = codexAccess(access);
         const config = mcpConfig(session.mcpServers);
@@ -1069,7 +1152,13 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
 
-    const state: TurnState = { threadId: session.nativeSessionId, queue: new AsyncQueue(), done: false, cwd: session.cwd, pending: new Map(), questions: new Map(), itemPaths: new Map() };
+    if (plan && signal.aborted) {
+      void peer.request("thread/unsubscribe", { threadId }).catch(() => {});
+      yield wrap({ type: "execution.cancelled" });
+      return;
+    }
+
+    const state: TurnState = { threadId, plan, queue: new AsyncQueue(), done: false, cwd: session.cwd, pending: new Map(), questions: new Map(), itemPaths: new Map() };
     this.turns.set(state.threadId, state);
     let aborted = false;
     let interruptTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1100,9 +1189,9 @@ export class CodexAdapter implements AgentAdapter {
     else signal.addEventListener("abort", onAbort, { once: true });
 
     // A raw command goes verbatim. "/compact" is not a model prompt: it has its own request.
-    const raw = request.rawCommand === true;
+    const raw = !plan && request.rawCommand === true;
     const text = request.handoffContext && !raw ? `${request.handoffContext}\n\n---\n\n${request.prompt}` : request.prompt;
-    const acc = codexAccess(access);
+    const acc = plan ? PLAN_ACCESS : codexAccess(access);
     const started = (res: any) => {
       if (!state.turnId) state.turnId = res?.turn?.id;
       turnIdReady.resolve(state.turnId);
@@ -1147,6 +1236,7 @@ export class CodexAdapter implements AgentAdapter {
       signal.removeEventListener("abort", onAbort);
       clearTimeout(state.compactTimer);
       this.turns.delete(state.threadId);
+      if (plan) void peer.request("thread/unsubscribe", { threadId }).catch(() => {});
       for (const rid of state.pending.keys()) this.pendingOwner.delete(rid);
       for (const rid of state.questions.keys()) this.questionOwner.delete(rid);
       for (const [id, c] of this.children) if (c.owner === state) this.children.delete(id);
