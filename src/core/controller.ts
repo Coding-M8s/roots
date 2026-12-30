@@ -4,7 +4,7 @@ import { redactSecrets } from "../storage/redact.ts";
 import { openDb, resolveDataDir, type RootsDb } from "../storage/db.ts";
 import { makeRepos, type MessageRow, type NewSession, type Repos, type SessionFilter, type SessionKind, type SessionRow } from "../storage/repositories.ts";
 import { decideForUser } from "./access.ts";
-import { checkAuthAllowed, unattendedRefusal } from "./compliance.ts";
+import { checkAuthAllowed } from "./compliance.ts";
 import { gitSummary } from "./git.ts";
 import { HandoffService } from "./handoff.ts";
 import { PERMISSION_CANCELLED, PermissionCoordinator } from "./permissions.ts";
@@ -802,9 +802,6 @@ export class RootsController {
   }
   /** Set or clear the goal. Setting one while idle starts working on it. */
   async setGoal(text?: string): Promise<void> {
-    const inst = this.state.session?.activeInstanceId ? this.deps.instances.get(this.state.session.activeInstanceId) : undefined;
-    const no = text && inst ? unattendedRefusal(inst) : undefined;
-    if (no) throw new Error(no);
     this.state.goal = text ? { text, left: GOAL_TURNS - 1 } : undefined;
     this.notify();
     if (text) await this.submit(`Work on this goal until it is met: ${text}\nCheck the result yourself. When it is met, end your reply with the line ${GOAL_DONE}.`);

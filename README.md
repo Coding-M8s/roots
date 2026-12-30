@@ -88,7 +88,7 @@ To sign in, type `/login` in Roots. It lists each agent and who it is signed in 
 ### Use your plan, not an API key
 
 > **Warning: this can put your account at risk.**
-> These logins are off by default. The providers do not clearly permit them in other apps.
+> Except for Antigravity, these logins are off by default. Their providers do not clearly permit them in other apps.
 > A provider can restrict your account, and Roots cannot prevent that.
 > An API key is the safe choice. Read [the evidence](docs/provider-compliance.md) before you continue.
 
@@ -132,10 +132,11 @@ roots auth optin grok grok_login
 
 **Antigravity**
 
+Google permits this login, so step 3 is not necessary.
+
 ```sh
 agy login
 roots auth use antigravity antigravity_login --confirm-billing-change
-roots auth optin antigravity antigravity_login
 ```
 
 To go back to an API key, use the key method of that agent:
