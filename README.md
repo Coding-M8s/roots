@@ -29,11 +29,7 @@ For Linux (x64, arm64) and macOS (Apple Silicon). Windows is not supported yet. 
 | Antigravity | `agy` 1.5.1 or later | Run `roots auth set-key GEMINI_API_KEY` | Google, for each use |
 | OpenCode | `opencode` | Set up your provider in OpenCode | Your OpenCode provider |
 
-```sh
-roots agents     # "ready" means that you can use the agent
-```
-
-To use your plan instead of an API key, read [plan logins](docs/guide.md#use-your-plan-not-an-api-key).
+Run `roots agents`. `ready` means that you can use the agent. To use your plan instead of an API key, read [plan logins](docs/guide.md#use-your-plan-not-an-api-key).
 
 ## Start
 
@@ -56,7 +52,7 @@ For every login method, its rule and its source, read [docs/provider-compliance.
 
 ## What is tested
 
-Claude Code, Codex and OpenCode were tested live on Linux. Other agents and features were tested less, or not at all. Read [what is tested](docs/guide.md#what-is-tested).
+Claude Code, Codex and OpenCode were tested live on Linux. Other agents and features were tested less, or not at all. The macOS and Linux arm64 builds were not tested by hand. Read [what is tested](docs/guide.md#what-is-tested).
 
 ## Your data
 
@@ -64,15 +60,13 @@ Roots never reads the login files of your agents. It keeps conversations on your
 
 ## Fix a problem
 
-Run `roots doctor`.
-
 | Problem | Do this |
 |---|---|
 | `roots: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"`. Add that line to `~/.zshrc` or `~/.bashrc`. |
 | `INSTALLED` shows `no` | Install the program of that agent. Open a new terminal. |
 | `AUTH` shows `not ready` | Read the `NOTE` column. Then connect the agent again. |
 
-For more, read [the guide](docs/guide.md#fix-a-problem).
+For other problems, run `roots doctor`, or read [the guide](docs/guide.md#fix-a-problem).
 
 ## Remove
 
