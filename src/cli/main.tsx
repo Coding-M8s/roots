@@ -8,6 +8,7 @@ import { HELP, cmdAgents, cmdAuth, cmdLogin, cmdModels, cmdRun, cmdSessions } fr
 import { cmdSetup } from "./setup.ts";
 import { printStartupImage } from "./branding.ts";
 import { setTheme } from "./theme.ts";
+import { TerminalNotifications } from "./terminalNotifications.ts";
 import { createRuntime } from "./runtime.ts";
 import { SessionPool } from "../core/pool.ts";
 import { cmdDoctor, cmdHost, cmdMcp, cmdMcpServe, cmdSchedule, cmdTasks, cmdTheme, cmdUsage } from "./toolCommands.ts";
@@ -37,6 +38,13 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
   const imagePrinted = printStartupImage();
   void rt.controller.startAgents(); // cached rows now, detection in the background
   let exiting = false;
+  const terminal = new TerminalNotifications((text) => process.stdout.write(text));
+  const restoreTerminal = () => {
+    terminal.close();
+    process.stdout.write(RESTORE);
+  };
+  process.on("exit", () => { try { restoreTerminal(); } catch { /* ignore */ } });
+  terminal.start();
   const app = render(
     <App
       controller={rt.controller}
@@ -46,17 +54,17 @@ async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
       dataDir={rt.dataDir}
       dbPath={rt.dbPath}
       imagePrinted={imagePrinted}
+      terminal={terminal}
       initial={{ continue: flagBool(a, "continue"), resume: flagStr(a, "resume"), agent: flagStr(a, "agent"), model: flagStr(a, "model") }}
     />,
     { exitOnCtrlC: false, kittyKeyboard: { mode: "auto", flags: ["disambiguateEscapeCodes"] } },
   );
-  // Always leave the terminal usable: cursor visible, bracketed paste and kitty keyboard off.
-  process.on("exit", () => { try { process.stdout.write(RESTORE); } catch { /* ignore */ } });
+  terminal.listen(process.stdin);
   let signals = 0;
   /** Terminal is always restored, even if controller disposal hangs (bounded). */
   const teardown = async (code: number, graceful: boolean) => {
     try { app.unmount(); } catch { /* ignore */ }
-    try { process.stdout.write(RESTORE); } catch { /* ignore */ }
+    try { restoreTerminal(); } catch { /* ignore */ }
     if (graceful) { try { await pool.cancelAll(); } catch { /* ignore */ } }
     try { await Promise.race([pool.dispose(), sleep(FORCE_DISPOSE_MS)]); } catch { /* ignore */ }
     try { process.stdout.write(RESTORE); } catch { /* ignore */ }

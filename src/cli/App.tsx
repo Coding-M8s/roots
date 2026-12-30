@@ -31,6 +31,7 @@ import { recentToolOutputs, toolDisplay } from "./toolDisplay.ts";
 import { ToolOutputView } from "./components/ToolOutputView.tsx";
 import { editPrompt } from "./promptEditor.ts";
 import { KEY_BINDINGS_PREF, KeyBindingsContext, keyLabel, readBindings } from "./keyBindings.ts";
+import { notifyMode, type TerminalNotifications } from "./terminalNotifications.ts";
 
 export interface AppProps {
   controller: RootsController;
@@ -44,6 +45,7 @@ export interface AppProps {
   initial?: { continue?: boolean; resume?: string; agent?: string; model?: string };
   /** Approved startup image was already printed above the app. */
   imagePrinted?: boolean;
+  terminal?: TerminalNotifications;
 }
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -67,7 +69,7 @@ function footerModel(agent: AgentView | undefined, id: string | null | undefined
   return { model: m?.displayName && m.displayName !== id ? m.displayName : src?.name ?? id, provider: src?.provider.includes(" via ") ? src.provider.replace(/ via .*$/, "") : undefined };
 }
 
-export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbPath, initial, imagePrinted }: AppProps) {
+export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbPath, initial, imagePrinted, terminal }: AppProps) {
   const { exit, suspendTerminal } = useApp();
   const pool = useRef<SessionPool>(givenPool ?? new SessionPool(controller)).current;
   const ctl = pool.current;
@@ -94,11 +96,36 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   }, [store]);
 
   useEffect(() => {
-    const off = [pool.onChange(bump), pool.onNotice((n) => { say(n.text, n.kind === "failed" ? "error" : "info"); process.stdout.write("\x07"); })];
+    const off = [pool.onChange(bump), pool.onNotice((n) => {
+      say(n.text, n.kind === "failed" ? "error" : "info");
+      terminal?.notice(n.kind, notifyMode(pool.current.config.preferences.get("notify")));
+    })];
     const auto = automation ? new Automation(pool, dataDir, (t, bad) => say(printable(t), bad ? "error" : "info")) : undefined;
     auto?.start();
     return () => { off.forEach((f) => f()); auto?.stop(); };
   }, []);
+
+  useEffect(() => {
+    if (!terminal) return;
+    let waiting = false;
+    const refresh = (current: ReturnType<RootsController["getState"]>) => {
+      if (pool.current !== ctl) return;
+      const needsAnswer = !!(current.activeTurn?.permissions.length || current.activeTurn?.questions.length);
+      if (current.session) {
+        terminal.title(needsAnswer ? "Waiting" : current.busy ? "Working" : "Ready", current.session.title);
+      }
+      if (needsAnswer && !waiting) terminal.notice("waiting", notifyMode(ctl.config.preferences.get("notify")));
+      waiting = needsAnswer;
+    };
+    refresh(ctl.getState());
+    return ctl.subscribe((n) => {
+      if (n.kind === "state") refresh(n.state);
+      else if (pool.current === ctl) {
+        if (n.event.type === "turn.completed") terminal.notice("finished", notifyMode(ctl.config.preferences.get("notify")));
+        else if (n.event.type === "execution.error") terminal.notice("failed", notifyMode(ctl.config.preferences.get("notify")));
+      }
+    });
+  }, [ctl, terminal]);
 
   // Startup: pick/create the session before the first banner is committed.
   useEffect(() => {
@@ -259,7 +286,12 @@ export function App({ controller, pool: givenPool, automation, cwd, dataDir, dbP
   };
 
   /** Give the terminal to a program and take it back after the program exits. */
-  const suspend = async <T,>(fn: () => Promise<T>): Promise<T> => { let r!: T; await suspendTerminal(async () => { r = await fn(); }); return r; };
+  const suspend = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    let r!: T;
+    terminal?.pause(); // before Ink lets go of the input
+    try { await suspendTerminal(async () => { r = await fn(); }); } finally { terminal?.resume(); }
+    return r;
+  };
 
   const editDraft = async (text: string): Promise<string | undefined> => {
     try { return await editPrompt(text, suspend); }

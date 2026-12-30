@@ -35,6 +35,8 @@ roots
 
 Type what you want. Press Enter. Type `/agent` to switch agents, `/access` to set what needs a question, and `/help` for all commands. Read [the guide](docs/guide.md) for the rest.
 
+Roots tells you when an agent is done or needs an answer. `/notify` changes how.
+
 ## Your accounts, your risk
 
 **Does Roots resell anything?** No. Roots costs nothing. You pay your own providers.
