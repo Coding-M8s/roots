@@ -27,6 +27,12 @@ const fatal = (label: string) => (e: unknown) => {
 process.on("unhandledRejection", fatal("unhandled rejection"));
 process.on("uncaughtException", fatal("uncaught exception"));
 
+// Roots needs a Unix shell and Unix process groups. On Windows it runs in WSL only.
+if (process.platform === "win32") {
+  process.stderr.write("Roots does not run on Windows itself. Use WSL: open your Linux system there and install Roots in it.\n");
+  process.exit(1);
+}
+
 async function interactive(a: ReturnType<typeof parseArgs>): Promise<number> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     process.stderr.write('roots needs an interactive terminal. Use `roots run "<prompt>"` for non-interactive use.\n');

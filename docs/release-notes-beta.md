@@ -6,7 +6,7 @@ Roots 0.1.0 is a beta.
 curl -fsSL https://github.com/Coding-M8s/roots/releases/latest/download/install.sh | sh
 ```
 
-This works on Linux (x64, arm64) and macOS (Apple Silicon). Windows is not supported yet.
+This works on Linux (x64, arm64) and macOS (Apple Silicon). On Windows, use WSL.
 
 ## Your accounts, your risk
 

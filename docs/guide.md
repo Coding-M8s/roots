@@ -300,7 +300,6 @@ Roots keeps your conversations in one folder. Delete this folder only if you wan
 
 - Linux: `~/.local/share/roots`
 - macOS: `~/Library/Application Support/roots`
-- Windows: `%APPDATA%\roots`
 
 To delete a saved key, run `roots auth delete-key OPENAI_API_KEY`. Use the name of your key.
 
