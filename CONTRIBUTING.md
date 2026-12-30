@@ -38,7 +38,7 @@ Limits:
 - **A test that fails at random is fixed or removed the same day.** Do not run it again until it passes.
 - To add a job, open an issue first. Name a real bug that the job would have found.
 
-A simulated agent cannot find each problem. Before a release, send real prompts through each agent. Use the list in "What is tested" in the README.
+A simulated agent cannot find each problem. Before a release, send real prompts through each agent. Use the list in [What is tested](docs/guide.md#what-is-tested).
 
 ## Automatic work on GitHub
 
@@ -57,6 +57,7 @@ A simulated agent cannot find each problem. Before a release, send real prompts 
 
 ## Make a release
 
-1. Change `version` in `package.json` and merge it.
-2. Run `git tag v0.2.0 && git push origin v0.2.0`, with your version.
-3. Read the draft release on GitHub. Then publish it.
+1. Change `version` in `package.json`. Edit [docs/release-notes-beta.md](docs/release-notes-beta.md). Merge both.
+2. Run `git tag v0.2.0 && git push origin v0.2.0`, with your version. The tag has the form `vX.Y.Z`.
+3. Read the draft release on GitHub. It has the programs, `SHA256SUMS.txt`, `install.sh`, and the beta notes above the list of changes.
+4. Publish it. Do not mark it as a pre-release: the install line downloads the latest full release.

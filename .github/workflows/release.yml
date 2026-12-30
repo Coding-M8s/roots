@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", "scripts/build.ts"]
+    paths: [".github/workflows/release.yml", "scripts/build.ts", "install.sh"]
 
 permissions:
   contents: read
@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the installer
+        if: matrix.name == 'linux-x64'
+        run: shellcheck --shell=sh install.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
@@ -53,6 +56,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Checkout comes first: it empties the folder.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
@@ -61,4 +68,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --draft --verify-tag --title "Roots $TAG" --generate-notes roots-*.tar.gz SHA256SUMS.txt
+        run: gh release create "$TAG" --draft --verify-tag --title "Roots $TAG" --notes-file docs/release-notes-beta.md --generate-notes roots-*.tar.gz SHA256SUMS.txt install.sh

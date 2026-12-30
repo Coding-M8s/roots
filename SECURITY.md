@@ -1,6 +1,6 @@
 # Security policy
 
-Roots has no published release yet. Security fixes go into `main`.
+Roots is in beta. Security fixes go into `main` and the next release. Only the newest release is supported.
 
 ## Report a vulnerability
 
