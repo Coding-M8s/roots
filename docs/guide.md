@@ -268,6 +268,14 @@ An agent can also give work to your other agents. This is off by default, becaus
 
 Type `/theme light` for a white terminal, or `/theme none` for no colors. The default is `dark`. Roots also uses no colors when the `NO_COLOR` variable is set.
 
+### Get told when an agent is done
+
+Roots notifies you when a turn ends, fails, or needs an answer. It does not do this while your terminal reports that it has focus. Kitty, iTerm2, WezTerm and Ghostty show a desktop notification. Other terminals ring the bell, and inside tmux or screen you get only the bell.
+
+Type `/notify bell` for the bell only, `/notify off` for nothing, or `/notify on` to go back.
+
+The window title shows the state and the name of the conversation. A conversation name can come from your first message. Roots puts the old title back when you quit, if your terminal can do that.
+
 ### See what you use
 
 Type `/usage` for tokens and cost. Type `/limits` for the limits of your plan. Roots counts only work that you do in Roots.
