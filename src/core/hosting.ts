@@ -98,10 +98,13 @@ function prId(v: number | string): string {
 }
 const prNumber = (v: number | string) => { const m = /(\d+)\/?(?:[?#].*)?$/.exec(prId(v).replace(/\/(diffs|files|commits).*$/, "")); return m![1]!; };
 
+/** Check names are written by the pull request author: keep them to one short, plain line. */
+const checkName = (raw: string) => raw.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "check";
+
 function classify(items: any[]): PrInfo["checks"] {
   const c = { passed: 0, failed: 0, pending: 0, failedNames: [] as string[] };
   for (const i of items ?? []) {
-    const nm = String(i.name ?? i.context ?? "check");
+    const nm = checkName(String(i.name ?? i.context ?? "check"));
     const v = String(i.state ?? (i.status && i.status !== "COMPLETED" ? "PENDING" : i.conclusion) ?? "").toUpperCase();
     if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(v)) c.passed++;
     else if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(v)) { c.failed++; c.failedNames.push(nm); }
