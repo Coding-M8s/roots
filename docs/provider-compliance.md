@@ -33,7 +33,7 @@ using documented integrations only and by keeping unclear methods off by default
 | Status | Meaning | Roots behaviour |
 |---|---|---|
 | permitted | The provider documents third-party use of this method. | Enabled. |
-| unclear | No official statement either way. | Off by default. The user must opt in for each instance: `roots auth optin <instance> <method>`. |
+| unclear | No official statement either way. | Off by default. The user must opt in for each instance: `roots auth optin <instance> <method>`. `roots setup` asks the same questions and records the opt-in after the same typed `yes`. |
 | restricted | The provider's terms forbid it. | Hard-disabled. No opt-in exists. |
 
 Roots never:
