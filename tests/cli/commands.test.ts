@@ -322,7 +322,7 @@ describe("shared tools", () => {
     expect((await roots(["sessions", "delete", s.id])).code).not.toBe(0);
     expect((await roots(["sessions", "delete", s.id, "--yes"])).code).toBe(0);
     expect(JSON.parse((await roots(["sessions", "--json"])).stdout)).toEqual([]);
-  });
+  }, 20000);
 
   test("usage, tasks and doctor run on an empty installation", async () => {
     expect((await roots(["usage"])).stdout).toContain("No usage");

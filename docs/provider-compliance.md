@@ -209,6 +209,6 @@ Schedules, pull request watch, `/goal`, tasks from other agents and `roots sched
 - [x] Grok: the `grok.com` ACP auth method is never called. API-key mode turns off Claude and Cursor config loading. The residual (Claude plugins, `~/.agents` skills) is documented.
 - [x] Antigravity: `gemini_api_key` is the default. `antigravity_login` is permitted, and choosing it needs a billing confirmation. Both modes strip the Google and Gemini variables. The CLI version gate (1.5.1) and the launch limits are on.
 - [x] Provider terms checked again on 2026-12-30.
-- [ ] Owner decides: must the Roots maintainers agree to Anthropic's Commercial Terms, because Roots runs Claude Code? Does choosing one login method per instance "restrict" a built-in method? See Claude Code above.
-- [ ] Owner decides: may schedules and other work that runs by itself keep using opted-in logins? Anthropic and Cursor have general bans on automated access.
-- [ ] Antigravity is verified against a real `agy`. Not done: `agy` is not installed here.
+- [ ] Owner decides: must the Roots maintainers agree to Anthropic's Commercial Terms, because Roots runs Claude Code? Does choosing one login method per instance "restrict" a built-in method? See Claude Code above. Not decided. The owner carries this into the beta on 2026-12-31, on the assumption that the answer to both is no: Roots is not a hosted service, and it starts the Claude Code that the user installed. `claude_code_login` stays unclear and needs an opt-in.
+- [ ] Owner decides: may schedules and other work that runs by itself keep using opted-in logins? Anthropic and Cursor have general bans on automated access. Not decided. The owner carries this into the beta on 2026-12-31. Nothing changed in the code.
+- [ ] Antigravity is verified against a real `agy`. Not done: `agy` is not installed here. The owner carries this into the beta on 2026-12-31 as not verified.
